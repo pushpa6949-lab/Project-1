@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useNavigate, Link, useLocation } from "react-router-dom";
 import { useApp } from "@/context/AppContext";
+import { errMsg } from "@/lib/api";
 import { toast } from "sonner";
 import { Mail, Lock, User as UserIcon, Phone } from "lucide-react";
 
@@ -26,7 +27,7 @@ export default function Auth() {
         navigate("/");
       }
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Failed. Try again.");
+      toast.error(errMsg(err, "Failed. Try again."));
     } finally {
       setLoading(false);
     }

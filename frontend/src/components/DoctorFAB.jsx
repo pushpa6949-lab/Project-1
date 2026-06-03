@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Stethoscope, X } from "lucide-react";
-import { api } from "@/lib/api";
+import { api, errMsg } from "@/lib/api";
 import { toast } from "sonner";
 
 export default function DoctorFAB() {
@@ -17,7 +17,7 @@ export default function DoctorFAB() {
       setOpen(false);
       setForm({ name: "", phone: "", email: "", concern: "", preferred_time: "Morning", notes: "" });
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Failed. Try again.");
+      toast.error(errMsg(err, "Failed. Try again."));
     } finally {
       setLoading(false);
     }

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { api } from "@/lib/api";
+import { api, errMsg } from "@/lib/api";
 import { toast } from "sonner";
 import { Stethoscope, CheckCircle2 } from "lucide-react";
 
@@ -16,7 +16,7 @@ export default function Consultation() {
       setDone(true);
       toast.success("Consultation booked!");
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Failed");
+      toast.error(errMsg(err, "Failed"));
     } finally {
       setLoading(false);
     }

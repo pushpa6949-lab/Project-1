@@ -14,3 +14,12 @@ api.interceptors.request.use((cfg) => {
 });
 
 export const formatINR = (n) => `₹${Number(n).toLocaleString("en-IN")}`;
+
+/** Safely extract an error message string from any axios error (handles FastAPI 422 array). */
+export const errMsg = (e, fallback = "Something went wrong") => {
+  const d = e?.response?.data?.detail;
+  if (typeof d === "string") return d;
+  if (Array.isArray(d)) return d.map((x) => x?.msg || JSON.stringify(x)).join(", ");
+  if (d && typeof d === "object") return d.msg || JSON.stringify(d);
+  return e?.message || fallback;
+};

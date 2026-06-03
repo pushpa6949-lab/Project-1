@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import useSWR, { mutate } from "swr";
 import { Plus, Trash2, Edit2, X, Package, Users, ShoppingBag, Stethoscope } from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { api, formatINR } from "@/lib/api";
+import { api, formatINR, errMsg } from "@/lib/api";
 import { toast } from "sonner";
 import { Navigate } from "react-router-dom";
 
@@ -46,7 +46,7 @@ export default function Admin() {
       setEditing(null);
       refresh();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Save failed");
+      toast.error(errMsg(err, "Save failed"));
     }
   };
 

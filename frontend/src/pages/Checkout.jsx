@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { CreditCard, Banknote, ShieldCheck, Globe } from "lucide-react";
 import { useApp } from "@/context/AppContext";
-import { api, formatINR } from "@/lib/api";
+import { api, formatINR, errMsg } from "@/lib/api";
 import { toast } from "sonner";
 
 export default function Checkout() {
@@ -64,7 +64,7 @@ export default function Checkout() {
       toast.success("Order placed successfully!");
       navigate(`/order/${orderId}`);
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Checkout failed");
+      toast.error(errMsg(err, "Checkout failed"));
     } finally {
       setLoading(false);
     }
