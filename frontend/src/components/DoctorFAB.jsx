@@ -28,7 +28,7 @@ export default function DoctorFAB() {
       <button
         data-testid="doctor-fab-btn"
         onClick={() => setOpen(true)}
-        className="fixed bottom-6 right-6 z-30 btn-primary shadow-2xl float-anim !pl-4 !pr-5"
+        className="fixed bottom-24 right-6 z-[9999] btn-primary shadow-2xl float-anim !pl-4 !pr-5"
         title="Consult an Ayurvedic Doctor"
       >
         <Stethoscope className="w-5 h-5" />
