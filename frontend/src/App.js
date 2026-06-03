@@ -17,6 +17,8 @@ import Admin from "@/pages/Admin";
 import Consultation from "@/pages/Consultation";
 import MyOrders from "@/pages/MyOrders";
 import StripeReturn from "@/pages/StripeReturn";
+import Wishlist from "@/pages/Wishlist";
+import { BlogList, BlogPost } from "@/pages/Blog";
 
 function Shell() {
   const loc = useLocation();
@@ -50,6 +52,9 @@ function Shell() {
           <Route path="/consultation" element={<Consultation />} />
           <Route path="/my/orders" element={<MyOrders />} />
           <Route path="/stripe-return" element={<StripeReturn />} />
+          <Route path="/wishlist" element={<Wishlist />} />
+          <Route path="/blog" element={<BlogList />} />
+          <Route path="/blog/:slug" element={<BlogPost />} />
         </Routes>
       </main>
       <Footer />

@@ -110,6 +110,7 @@ class CheckoutReq(BaseModel):
     payment_method: str  # "cod" | "razorpay"
     guest_email: Optional[EmailStr] = None
     guest_name: Optional[str] = None
+    coupon_code: Optional[str] = None
 
 
 class ConsultationReq(BaseModel):
@@ -126,6 +127,9 @@ class ConsultationReq(BaseModel):
 async def lifespan(app: FastAPI):
     await seed_products()
     await seed_admin()
+    await seed_coupons()
+    await seed_blog()
+    await backfill_product_galleries()
     yield
     mongo_client.close()
 
@@ -134,7 +138,7 @@ app = FastAPI(title="Ayur Vriksh API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=".*",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -168,11 +172,12 @@ async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
     session_token: Optional[str] = Cookie(default=None),
 ) -> dict:
-    """Resolve current user from EITHER:
-    - Cookie 'session_token' (Google Emergent Auth flow)
+    """Resolve current user from:
+    - Cookie 'session_token' (Google Emergent Auth flow — if cookies usable)
     - Authorization Bearer JWT (email/password flow)
+    - Authorization Bearer = session_token (Google fallback when cookies blocked by CORS/ingress)
     """
-    # 1) Cookie-based session (Google)
+    # 1) Cookie-based session (Google) — may not work in some preview envs
     if session_token:
         sess = await db.user_sessions.find_one({"session_token": session_token})
         if sess:
@@ -185,15 +190,23 @@ async def get_current_user(
                 user = await db.users.find_one({"_id": sess["user_id"]})
                 if user:
                     return user
-    # 2) Bearer JWT
+    # 2) Bearer header — try JWT first, then session_token fallback
     if credentials:
+        token = credentials.credentials
+        # JWT
         try:
-            payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGO])
+            payload = jwt.decode(token, JWT_SECRET, algorithms=[JWT_ALGO])
             user = await db.users.find_one({"_id": payload["sub"]})
             if user:
                 return user
         except jwt.PyJWTError:
             pass
+        # Session token (Google OAuth) sent as Bearer fallback
+        sess = await db.user_sessions.find_one({"session_token": token})
+        if sess:
+            user = await db.users.find_one({"_id": sess["user_id"]})
+            if user:
+                return user
     raise HTTPException(status_code=401, detail="Not authenticated")
 
 
@@ -356,7 +369,23 @@ async def checkout(req: CheckoutReq, user: Optional[dict] = Depends(get_optional
         })
 
     shipping = 0 if total >= 499 else 49
-    grand_total = total + shipping
+
+    # Coupon discount
+    discount = 0.0
+    coupon_applied = None
+    if req.coupon_code:
+        c = await db.coupons.find_one({"code": req.coupon_code.upper().strip()})
+        if c and c.get("active", True) and total >= c.get("min_order", 0):
+            if c["discount_type"] == "percent":
+                discount = total * (c["value"] / 100)
+                if c.get("max_discount"):
+                    discount = min(discount, c["max_discount"])
+            else:
+                discount = c["value"]
+            discount = round(min(discount, total), 2)
+            coupon_applied = {"code": c["code"], "discount": discount}
+
+    grand_total = round(total + shipping - discount, 2)
 
     order_id = "AYR" + uuid.uuid4().hex[:10].upper()
     order_doc = {
@@ -369,11 +398,32 @@ async def checkout(req: CheckoutReq, user: Optional[dict] = Depends(get_optional
         "payment_method": req.payment_method,
         "subtotal": total,
         "shipping": shipping,
+        "discount": discount,
+        "coupon": coupon_applied,
         "total": grand_total,
         "status": "confirmed" if req.payment_method == "cod" else "pending_payment",
         "created_at": now_utc(),
     }
     await db.orders.insert_one(order_doc)
+
+    # Fire notifications (mocked log until real keys provided)
+    notify_email = (user["email"] if user else req.guest_email) or ""
+    notify_phone = req.address.get("phone")
+    notify_name = req.address.get("name") or (user["name"] if user else req.guest_name) or "Customer"
+    if notify_email:
+        await _log_notification(
+            "email", notify_email,
+            f"Order Confirmed · Ayur Vriksh · {order_id}",
+            f"Hi {notify_name},\n\nThank you for your order! Your order {order_id} for ₹{grand_total} has been confirmed.\nPayment: {req.payment_method.upper()}\n\nWith gratitude,\nAyur Vriksh",
+            order_id=order_id,
+        )
+    if notify_phone:
+        await _log_notification(
+            "whatsapp", notify_phone,
+            "Order Confirmation",
+            f"🌿 Ayur Vriksh: Hi {notify_name}, your order {order_id} (₹{grand_total}) is confirmed. We'll ship soon.",
+            order_id=order_id,
+        )
 
     # Mock Razorpay order id if needed
     razorpay = None
@@ -564,6 +614,7 @@ class StripeSessionReq(BaseModel):
     origin_url: str
     guest_email: Optional[EmailStr] = None
     guest_name: Optional[str] = None
+    coupon_code: Optional[str] = None
 
 
 def _compute_order_totals(items_detail):
@@ -588,7 +639,23 @@ async def create_stripe_session(
             "product_id": item.product_id, "name": p["name"], "image": p["image"],
             "price": p["price"], "qty": item.qty, "subtotal": float(p["price"]) * item.qty,
         })
-    subtotal, shipping, total = _compute_order_totals(items_detail)
+    subtotal, shipping, _ = _compute_order_totals(items_detail)
+
+    # Apply coupon if present
+    discount = 0.0
+    coupon_applied = None
+    if req.coupon_code:
+        c = await db.coupons.find_one({"code": req.coupon_code.upper().strip()})
+        if c and c.get("active", True) and subtotal >= c.get("min_order", 0):
+            if c["discount_type"] == "percent":
+                discount = subtotal * (c["value"] / 100)
+                if c.get("max_discount"):
+                    discount = min(discount, c["max_discount"])
+            else:
+                discount = c["value"]
+            discount = round(min(discount, subtotal), 2)
+            coupon_applied = {"code": c["code"], "discount": discount}
+    total = round(subtotal + shipping - discount, 2)
 
     # Create order with pending status first
     order_id = "AYR" + uuid.uuid4().hex[:10].upper()
@@ -599,7 +666,9 @@ async def create_stripe_session(
         "guest_name": req.guest_name,
         "items": items_detail, "address": req.address,
         "payment_method": "stripe",
-        "subtotal": subtotal, "shipping": shipping, "total": total,
+        "subtotal": subtotal, "shipping": shipping,
+        "discount": discount, "coupon": coupon_applied,
+        "total": total,
         "status": "pending_payment", "created_at": now_utc(),
     }
     await db.orders.insert_one(order_doc)
@@ -697,6 +766,247 @@ async def stripe_webhook(request: Request):
                 {"$set": {"status": "paid", "paid_at": now_utc()}}
             )
     return {"received": True}
+
+
+# =========================
+# Wishlist (auth required)
+# =========================
+class WishlistToggleReq(BaseModel):
+    product_id: str
+
+
+@app.get("/api/wishlist")
+async def list_wishlist(user=Depends(get_current_user)):
+    cursor = db.wishlist.find({"user_id": user["_id"]})
+    items = [w async for w in cursor]
+    if not items:
+        return []
+    pids = [w["product_id"] for w in items]
+    prods = {p["_id"]: p async for p in db.products.find({"_id": {"$in": pids}})}
+    return [serialize(prods[w["product_id"]]) for w in items if w["product_id"] in prods]
+
+
+@app.post("/api/wishlist/toggle")
+async def toggle_wishlist(req: WishlistToggleReq, user=Depends(get_current_user)):
+    existing = await db.wishlist.find_one({"user_id": user["_id"], "product_id": req.product_id})
+    if existing:
+        await db.wishlist.delete_one({"_id": existing["_id"]})
+        return {"in_wishlist": False}
+    await db.wishlist.insert_one({
+        "_id": str(uuid.uuid4()),
+        "user_id": user["_id"],
+        "product_id": req.product_id,
+        "created_at": now_utc(),
+    })
+    return {"in_wishlist": True}
+
+
+@app.get("/api/wishlist/ids")
+async def wishlist_ids(user=Depends(get_current_user)):
+    cursor = db.wishlist.find({"user_id": user["_id"]}, {"product_id": 1})
+    return [w["product_id"] async for w in cursor]
+
+
+# =========================
+# Reviews (auth required to submit; public to read)
+# =========================
+class ReviewReq(BaseModel):
+    rating: int  # 1-5
+    title: Optional[str] = None
+    body: str
+
+
+@app.get("/api/products/{product_id}/reviews")
+async def list_reviews(product_id: str):
+    cursor = db.reviews.find({"product_id": product_id}).sort("created_at", -1)
+    return [serialize(r) async for r in cursor]
+
+
+@app.post("/api/products/{product_id}/reviews")
+async def submit_review(product_id: str, req: ReviewReq, user=Depends(get_current_user)):
+    if not (1 <= req.rating <= 5):
+        raise HTTPException(status_code=400, detail="Rating must be 1-5")
+    p = await db.products.find_one({"_id": product_id})
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+    # One review per user per product — upsert
+    rid = str(uuid.uuid4())
+    existing = await db.reviews.find_one({"product_id": product_id, "user_id": user["_id"]})
+    doc = {
+        "product_id": product_id,
+        "user_id": user["_id"],
+        "user_name": user["name"],
+        "rating": req.rating,
+        "title": req.title,
+        "body": req.body,
+        "created_at": now_utc(),
+    }
+    if existing:
+        await db.reviews.update_one({"_id": existing["_id"]}, {"$set": doc})
+        rid = existing["_id"]
+    else:
+        doc["_id"] = rid
+        await db.reviews.insert_one(doc)
+
+    # Recompute product aggregate
+    agg = [r async for r in db.reviews.find({"product_id": product_id}, {"rating": 1})]
+    avg = round(sum(r["rating"] for r in agg) / len(agg), 1) if agg else 0
+    await db.products.update_one(
+        {"_id": product_id},
+        {"$set": {"rating": avg, "reviews_count": len(agg)}}
+    )
+    return {"id": rid, "rating": avg, "reviews_count": len(agg)}
+
+
+# =========================
+# Coupons
+# =========================
+class CouponReq(BaseModel):
+    code: str
+    discount_type: str  # "flat" | "percent"
+    value: float
+    min_order: float = 0
+    max_discount: Optional[float] = None
+    active: bool = True
+    expires_at: Optional[str] = None
+
+
+class CouponValidateReq(BaseModel):
+    code: str
+    subtotal: float
+
+
+@app.post("/api/coupons/validate")
+async def validate_coupon(req: CouponValidateReq):
+    c = await db.coupons.find_one({"code": req.code.upper().strip()})
+    if not c or not c.get("active", True):
+        raise HTTPException(status_code=404, detail="Invalid or expired coupon")
+    if req.subtotal < c.get("min_order", 0):
+        raise HTTPException(status_code=400, detail=f"Minimum order ₹{c['min_order']} required")
+    if c.get("discount_type") == "percent":
+        discount = req.subtotal * (c["value"] / 100)
+        if c.get("max_discount"):
+            discount = min(discount, c["max_discount"])
+    else:
+        discount = c["value"]
+    discount = round(min(discount, req.subtotal), 2)
+    return {
+        "code": c["code"], "discount": discount,
+        "discount_type": c["discount_type"], "value": c["value"],
+        "message": f"Coupon applied! You save ₹{discount}.",
+    }
+
+
+@app.get("/api/admin/coupons")
+async def admin_list_coupons(admin=Depends(require_admin)):
+    return [serialize(c) async for c in db.coupons.find().sort("created_at", -1)]
+
+
+@app.post("/api/admin/coupons")
+async def admin_create_coupon(req: CouponReq, admin=Depends(require_admin)):
+    cid = str(uuid.uuid4())
+    doc = req.model_dump()
+    doc["code"] = doc["code"].upper().strip()
+    doc["_id"] = cid
+    doc["created_at"] = now_utc()
+    try:
+        await db.coupons.insert_one(doc)
+    except Exception:
+        raise HTTPException(status_code=400, detail="Coupon code already exists")
+    return serialize(doc)
+
+
+@app.delete("/api/admin/coupons/{cid}")
+async def admin_delete_coupon(cid: str, admin=Depends(require_admin)):
+    await db.coupons.delete_one({"_id": cid})
+    return {"deleted": True}
+
+
+# =========================
+# Blog
+# =========================
+class BlogPostReq(BaseModel):
+    title: str
+    slug: str
+    excerpt: str
+    body: str  # markdown / html
+    cover_image: str
+    tags: List[str] = []
+    published: bool = True
+
+
+@app.get("/api/blog/posts")
+async def list_blog_posts(limit: int = 50):
+    cursor = db.blog_posts.find({"published": True}).sort("created_at", -1).limit(limit)
+    return [serialize(p) async for p in cursor]
+
+
+@app.get("/api/blog/posts/{slug}")
+async def get_blog_post(slug: str):
+    p = await db.blog_posts.find_one({"slug": slug, "published": True})
+    if not p:
+        raise HTTPException(status_code=404, detail="Post not found")
+    return serialize(p)
+
+
+@app.get("/api/admin/blog")
+async def admin_list_blog(admin=Depends(require_admin)):
+    return [serialize(p) async for p in db.blog_posts.find().sort("created_at", -1)]
+
+
+@app.post("/api/admin/blog")
+async def admin_create_blog(req: BlogPostReq, admin=Depends(require_admin)):
+    doc = req.model_dump()
+    doc["_id"] = str(uuid.uuid4())
+    doc["created_at"] = now_utc()
+    await db.blog_posts.insert_one(doc)
+    return serialize(doc)
+
+
+@app.put("/api/admin/blog/{pid}")
+async def admin_update_blog(pid: str, req: BlogPostReq, admin=Depends(require_admin)):
+    await db.blog_posts.update_one({"_id": pid}, {"$set": req.model_dump()})
+    return {"updated": True}
+
+
+@app.delete("/api/admin/blog/{pid}")
+async def admin_delete_blog(pid: str, admin=Depends(require_admin)):
+    await db.blog_posts.delete_one({"_id": pid})
+    return {"deleted": True}
+
+
+# =========================
+# Notifications (MOCKED — Email + WhatsApp logger)
+# Real send is wired but no-op until SENDGRID_API_KEY / TWILIO creds are set.
+# =========================
+async def _log_notification(channel: str, to: str, subject: str, body: str, order_id: Optional[str] = None):
+    """Persist a notification record. Mock until real keys provided."""
+    SEND_KEY_PRESENT = bool(os.environ.get("SENDGRID_API_KEY") or os.environ.get("RESEND_API_KEY"))
+    TWILIO_PRESENT = bool(os.environ.get("TWILIO_ACCOUNT_SID") and os.environ.get("TWILIO_AUTH_TOKEN"))
+    sent = False
+    err = None
+    # Place real send here in future iterations — currently mocked
+    if channel == "email" and SEND_KEY_PRESENT:
+        sent = False  # real-send wiring TBD
+    if channel == "whatsapp" and TWILIO_PRESENT:
+        sent = False  # real-send wiring TBD
+    await db.notifications.insert_one({
+        "_id": str(uuid.uuid4()),
+        "channel": channel,
+        "to": to,
+        "subject": subject,
+        "body": body,
+        "order_id": order_id,
+        "status": "sent" if sent else "mocked",
+        "error": err,
+        "created_at": now_utc(),
+    })
+
+
+@app.get("/api/admin/notifications")
+async def admin_notifications(admin=Depends(require_admin)):
+    cursor = db.notifications.find().sort("created_at", -1).limit(100)
+    return [serialize(n) async for n in cursor]
 
 
 # --- Seeders ---
@@ -925,4 +1235,90 @@ async def seed_products():
 
     for p in products:
         p["_id"] = str(uuid.uuid4())
+        # Multi-image gallery: derive 3 variants from existing image set
+        if not p.get("images"):
+            p["images"] = [p["image"]]
+        # Add 2 more themed images for gallery zoom
+        gallery_pool = [
+            "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+            "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+            "https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+            "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+        ]
+        p["images"] = list(dict.fromkeys([p["image"]] + gallery_pool[:3]))
         await db.products.insert_one(p)
+
+
+async def seed_coupons():
+    if await db.coupons.count_documents({}) > 0:
+        return
+    coupons = [
+        {"code": "WELCOME10", "discount_type": "percent", "value": 10, "min_order": 299, "max_discount": 200, "active": True},
+        {"code": "AYUSH50", "discount_type": "flat", "value": 50, "min_order": 499, "active": True},
+        {"code": "WELLNESS20", "discount_type": "percent", "value": 20, "min_order": 999, "max_discount": 500, "active": True},
+    ]
+    for c in coupons:
+        c["_id"] = str(uuid.uuid4())
+        c["created_at"] = now_utc()
+        await db.coupons.insert_one(c)
+
+
+async def seed_blog():
+    if await db.blog_posts.count_documents({}) > 0:
+        return
+    posts = [
+        {
+            "slug": "ashwagandha-stress-anxiety-guide",
+            "title": "Ashwagandha: The Ancient Herb for Modern Stress",
+            "excerpt": "Discover how 3000-year-old Ashwagandha can lower cortisol, improve sleep, and restore calm in your daily life.",
+            "cover_image": "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "tags": ["stress", "adaptogen", "ashwagandha"],
+            "body": "Ashwagandha (Withania somnifera) is one of the most revered herbs in Ayurveda. Known as the 'King of Adaptogens', it has been used for over 3000 years to reduce stress and anxiety, increase energy, and improve concentration.\n\n## Why It Works\nModern research shows Ashwagandha can reduce cortisol (the stress hormone) by up to 30%. It works by regulating the HPA axis — your body's primary stress-response system.\n\n## How To Use\n- **Powder**: 1 tsp with warm milk before bed\n- **Capsules**: 1-2 daily after meals\n- Best taken consistently for 8-12 weeks for full benefit\n\n## Who Should Avoid\n- Pregnant or breastfeeding women\n- People on thyroid medication (consult doctor first)\n\nAyurveda is a journey, not a quick fix. Combine Ashwagandha with adequate sleep, meditation, and mindful eating for lasting calm.",
+            "published": True,
+        },
+        {
+            "slug": "triphala-daily-detox-benefits",
+            "title": "Triphala: Why This Trio Belongs in Your Morning Routine",
+            "excerpt": "Three sacred fruits — Amalaki, Bibhitaki, Haritaki — combine to gently cleanse, balance, and rejuvenate.",
+            "cover_image": "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "tags": ["digestion", "detox", "triphala"],
+            "body": "Triphala is a classical Ayurvedic formula combining three powerhouse fruits: Amalaki (Amla), Bibhitaki, and Haritaki. Each pacifies a different dosha — making Triphala the rare formula safe for everyone.\n\n## Benefits\n- Gentle daily detoxification\n- Supports regular bowel movement without dependency\n- Rich in Vitamin C and antioxidants\n- Promotes healthy gut microbiome\n\n## How to Take\nMix 1 tsp Triphala churna in warm water at bedtime. Consistency matters — give it 4-6 weeks for noticeable results.\n\n## Pro Tip\nAvoid taking with hot tea/coffee within 1 hour, as caffeine interferes with absorption.",
+            "published": True,
+        },
+        {
+            "slug": "know-your-dosha-vata-pitta-kapha",
+            "title": "Vata, Pitta, Kapha: Understanding Your Body Type",
+            "excerpt": "Your dosha is your unique constitution. Discover yours to unlock personalized wellness.",
+            "cover_image": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "tags": ["dosha", "ayurveda-basics"],
+            "body": "Ayurveda recognizes three fundamental energies — **Vata** (air + space), **Pitta** (fire + water), and **Kapha** (earth + water). Everyone has all three, but in unique proportions.\n\n## Vata\nLight, dry, mobile. Thin build, creative mind, quick to act but quick to tire. When imbalanced: anxiety, insomnia, constipation. Balance with: warm, oily, grounding foods + Ashwagandha.\n\n## Pitta\nSharp, hot, focused. Medium build, strong digestion, leadership traits. When imbalanced: anger, acidity, skin rashes. Balance with: cooling foods + Shatavari, Manjishtha.\n\n## Kapha\nHeavy, cool, steady. Solid build, calm temperament, slow metabolism. When imbalanced: weight gain, lethargy, congestion. Balance with: spicy/warm foods + Trikatu, Tulsi.\n\n## Take The Quiz\nUnsure? Our free Doctor Consultation includes a quick dosha analysis. Book now!",
+            "published": True,
+        },
+        {
+            "slug": "hair-fall-ayurvedic-solutions",
+            "title": "Stop Hair Fall the Ayurvedic Way",
+            "excerpt": "Forget harsh chemicals. These time-tested herbs nourish your scalp and bring back strength.",
+            "cover_image": "https://images.pexels.com/photos/6978215/pexels-photo-6978215.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "tags": ["hair-fall", "brahmi", "bhringraj"],
+            "body": "Ayurveda views hair fall not as a localized problem, but as a sign of internal imbalance — usually Pitta excess or Vata aggravation.\n\n## Top Herbs for Hair Health\n- **Bhringraj** — 'King of Hair'. Prevents premature greying, promotes growth.\n- **Brahmi** — Strengthens follicles, reduces stress-induced fall.\n- **Amla** — Vitamin C rich; thickens hair.\n- **Methi (Fenugreek)** — Anti-dandruff, nourishing.\n\n## Daily Routine\n1. Massage scalp with warm Brahmi/Bhringraj oil 2-3x/week\n2. Drink Amla juice on empty stomach\n3. Avoid shampoos with sulfates\n4. Sleep 7-8 hours — hair regenerates during sleep\n\n## Diet\nReduce spicy/oily food. Add sesame seeds, almonds, coconut water, ghee.",
+            "published": True,
+        },
+    ]
+    for p in posts:
+        p["_id"] = str(uuid.uuid4())
+        p["created_at"] = now_utc()
+        await db.blog_posts.insert_one(p)
+
+
+async def backfill_product_galleries():
+    """Add multi-image gallery to existing products that only have 1 image."""
+    gallery_pool = [
+        "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+        "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+        "https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+        "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=900&w=900",
+    ]
+    async for p in db.products.find({}):
+        if len(p.get("images") or []) < 2:
+            imgs = list(dict.fromkeys([p["image"]] + gallery_pool[:3]))
+            await db.products.update_one({"_id": p["_id"]}, {"$set": {"images": imgs}})

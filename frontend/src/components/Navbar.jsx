@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { ShoppingBag, Search, User, LogOut, Menu, X, ShieldCheck } from "lucide-react";
+import { ShoppingBag, Search, User, LogOut, Menu, X, ShieldCheck, Heart, BookOpen } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 
 export default function Navbar() {
@@ -41,7 +41,8 @@ export default function Navbar() {
         <nav className="hidden md:flex items-center gap-6 text-sm">
           <Link to="/products" data-testid="navbar-shop-link" className="hover:text-leaf transition-colors">Shop</Link>
           <Link to="/products?dosha=vata" data-testid="navbar-dosha-link" className="hover:text-leaf transition-colors">By Dosha</Link>
-          <Link to="/consultation" data-testid="navbar-consult-link" className="hover:text-leaf transition-colors">Consult Doctor</Link>
+          <Link to="/blog" data-testid="navbar-blog-link" className="hover:text-leaf transition-colors">Journal</Link>
+          <Link to="/consultation" data-testid="navbar-consult-link" className="hover:text-leaf transition-colors">Consult</Link>
           {user?.role === "admin" && (
             <Link to="/admin" data-testid="navbar-admin-link" className="text-bark hover:underline flex items-center gap-1">
               <ShieldCheck className="w-4 h-4" /> Admin
@@ -50,6 +51,11 @@ export default function Navbar() {
         </nav>
 
         <div className="flex items-center gap-2 ml-auto">
+          {user && (
+            <Link to="/wishlist" data-testid="navbar-wishlist-link" className="hidden sm:inline-flex p-2 rounded-full hover:bg-cream transition-colors" title="Wishlist">
+              <Heart className="w-5 h-5" />
+            </Link>
+          )}
           <Link to="/cart" data-testid="navbar-cart-link" className="relative p-2 rounded-full hover:bg-cream transition-colors">
             <ShoppingBag className="w-5 h-5" />
             {cartCount > 0 && (
@@ -83,7 +89,10 @@ export default function Navbar() {
             <input value={q} onChange={(e) => setQ(e.target.value)} className="input-soft pl-9" placeholder="Search..." data-testid="navbar-mobile-search-input" />
           </form>
           <Link to="/products" className="block py-1" onClick={() => setOpenMenu(false)}>Shop</Link>
+          <Link to="/blog" className="block py-1" onClick={() => setOpenMenu(false)}>Journal</Link>
           <Link to="/consultation" className="block py-1" onClick={() => setOpenMenu(false)}>Consult Doctor</Link>
+          {user && <Link to="/wishlist" className="block py-1" onClick={() => setOpenMenu(false)}>Wishlist</Link>}
+          {user && <Link to="/my/orders" className="block py-1" onClick={() => setOpenMenu(false)}>My Orders</Link>}
           {user?.role === "admin" && <Link to="/admin" className="block py-1 text-bark" onClick={() => setOpenMenu(false)}>Admin</Link>}
         </div>
       )}

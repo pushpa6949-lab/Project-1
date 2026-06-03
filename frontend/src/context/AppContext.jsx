@@ -14,31 +14,37 @@ export function AppProvider({ children }) {
     }
   });
   const [authReady, setAuthReady] = useState(false);
+  const [wishlistIds, setWishlistIds] = useState([]);
 
-  const checkAuth = useCallback(async () => {
+  const fetchWishlistIds = useCallback(async () => {
     try {
-      // Try cookie session first (works for Google OAuth)
-      const r = await api.get("/auth/me", { withCredentials: true });
-      setUser(r.data);
-      return r.data;
+      const r = await api.get("/wishlist/ids");
+      setWishlistIds(r.data || []);
     } catch {
-      // Fallback: bearer token from localStorage (email/password flow)
-      const token = localStorage.getItem("ayur_token");
-      if (!token) {
-        setUser(null);
-        return null;
-      }
-      try {
-        const r = await api.get("/auth/me");
-        setUser(r.data);
-        return r.data;
-      } catch {
-        localStorage.removeItem("ayur_token");
-        setUser(null);
-        return null;
-      }
+      setWishlistIds([]);
     }
   }, []);
+
+  const checkAuth = useCallback(async () => {
+    const token = localStorage.getItem("ayur_token_session") || localStorage.getItem("ayur_token");
+    if (!token) {
+      setUser(null);
+      setWishlistIds([]);
+      return null;
+    }
+    try {
+      const r = await api.get("/auth/me");
+      setUser(r.data);
+      fetchWishlistIds();
+      return r.data;
+    } catch {
+      localStorage.removeItem("ayur_token");
+      localStorage.removeItem("ayur_token_session");
+      setUser(null);
+      setWishlistIds([]);
+      return null;
+    }
+  }, [fetchWishlistIds]);
 
   useEffect(() => {
     // CRITICAL: If returning from OAuth callback, skip - AuthCallback handles it
@@ -68,10 +74,20 @@ export function AppProvider({ children }) {
   }, []);
 
   const logout = useCallback(async () => {
-    try { await api.post("/auth/logout", {}, { withCredentials: true }); } catch {}
+    try { await api.post("/auth/logout"); } catch {}
     localStorage.removeItem("ayur_token");
     localStorage.removeItem("ayur_token_session");
     setUser(null);
+    setWishlistIds([]);
+  }, []);
+
+  const toggleWishlist = useCallback(async (product_id) => {
+    const { data } = await api.post("/wishlist/toggle", { product_id });
+    setWishlistIds((prev) => data.in_wishlist
+      ? [...new Set([...prev, product_id])]
+      : prev.filter((id) => id !== product_id)
+    );
+    return data.in_wishlist;
   }, []);
 
   const googleLogin = useCallback(() => {
@@ -100,6 +116,7 @@ export function AppProvider({ children }) {
     <AppCtx.Provider value={{
       user, authReady, login, signup, logout, googleLogin, refreshUser: checkAuth,
       cart, addToCart, updateQty, removeFromCart, clearCart, cartTotal, cartCount,
+      wishlistIds, toggleWishlist, refreshWishlist: fetchWishlistIds,
     }}>
       {children}
     </AppCtx.Provider>

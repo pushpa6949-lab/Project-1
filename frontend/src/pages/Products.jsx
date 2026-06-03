@@ -3,6 +3,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import useSWR from "swr";
 import { Star, Filter } from "lucide-react";
 import { api, formatINR } from "@/lib/api";
+import WishlistButton from "@/components/WishlistButton";
 
 const fetcher = (url) => api.get(url).then((r) => r.data);
 
@@ -94,7 +95,10 @@ export default function Products() {
           ) : (
             <div className="grid grid-cols-2 lg:grid-cols-3 gap-5" data-testid="products-grid">
               {(products || []).map((p) => (
-                <Link key={p.id} to={`/product/${p.slug}`} className="card-soft overflow-hidden block" data-testid={`product-card-${p.slug}`}>
+                <Link key={p.id} to={`/product/${p.slug}`} className="card-soft overflow-hidden block relative" data-testid={`product-card-${p.slug}`}>
+                  <div className="absolute top-2 right-2 z-10">
+                    <WishlistButton product={p} size={16} />
+                  </div>
                   <div className="aspect-square overflow-hidden bg-cream">
                     <img src={p.image} alt={p.name} loading="lazy" className="w-full h-full object-cover transition-transform duration-500 hover:scale-105" />
                   </div>

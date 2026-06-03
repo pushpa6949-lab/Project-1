@@ -4,12 +4,16 @@ import useSWR from "swr";
 import { ArrowRight, Star } from "lucide-react";
 import { api, formatINR } from "@/lib/api";
 import TrustBadges from "@/components/TrustBadges";
+import WishlistButton from "@/components/WishlistButton";
 
 const fetcher = (url) => api.get(url).then((r) => r.data);
 
 function ProductCard({ p }) {
   return (
-    <Link to={`/product/${p.slug}`} className="card-soft overflow-hidden block" data-testid={`product-card-${p.slug}`}>
+    <Link to={`/product/${p.slug}`} className="card-soft overflow-hidden block relative" data-testid={`product-card-${p.slug}`}>
+      <div className="absolute top-2 right-2 z-10">
+        <WishlistButton product={p} size={16} />
+      </div>
       <div className="aspect-square overflow-hidden bg-cream">
         <img src={p.image} alt={p.name} loading="lazy" className="w-full h-full object-cover transition-transform duration-500 hover:scale-105" />
       </div>

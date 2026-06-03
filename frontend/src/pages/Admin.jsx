@@ -25,6 +25,8 @@ export default function Admin() {
   const { data: products } = useSWR(user?.role === "admin" ? "/admin/products" : null, fetcher);
   const { data: orders } = useSWR(user?.role === "admin" && tab === "orders" ? "/admin/orders" : null, fetcher);
   const { data: cons } = useSWR(user?.role === "admin" && tab === "consultations" ? "/admin/consultations" : null, fetcher);
+  const { data: coupons } = useSWR(user?.role === "admin" && tab === "coupons" ? "/admin/coupons" : null, fetcher);
+  const { data: notifs } = useSWR(user?.role === "admin" && tab === "notifications" ? "/admin/notifications" : null, fetcher);
 
   if (!authReady) return <div className="text-center py-20 text-gray-500">Loading...</div>;
   if (!user || user.role !== "admin") return <Navigate to="/auth" replace />;
@@ -68,9 +70,9 @@ export default function Admin() {
       </div>
 
       <div className="flex gap-2 border-b border-soft mb-6 overflow-x-auto">
-        {["products", "orders", "consultations"].map((t) => (
+        {["products", "orders", "consultations", "coupons", "notifications"].map((t) => (
           <button key={t} onClick={() => setTab(t)} data-testid={`admin-tab-${t}`}
-            className={`px-4 py-2 text-sm capitalize border-b-2 transition-colors ${tab === t ? "border-leaf text-leaf" : "border-transparent text-gray-500 hover:text-leaf"}`}>
+            className={`px-4 py-2 text-sm capitalize border-b-2 transition-colors whitespace-nowrap ${tab === t ? "border-leaf text-leaf" : "border-transparent text-gray-500 hover:text-leaf"}`}>
             {t}
           </button>
         ))}
@@ -153,7 +155,91 @@ export default function Admin() {
         </div>
       )}
 
+      {tab === "coupons" && (
+        <CouponManager coupons={coupons} />
+      )}
+
+      {tab === "notifications" && (
+        <div className="card-soft overflow-x-auto" data-testid="admin-notifs-table">
+          <table className="w-full text-sm">
+            <thead className="bg-cream text-left">
+              <tr><th className="p-3">Channel</th><th className="p-3">To</th><th className="p-3">Subject / Body</th><th className="p-3">Status</th><th className="p-3">Date</th></tr>
+            </thead>
+            <tbody>
+              {(notifs || []).map((n) => (
+                <tr key={n.id} className="border-t border-soft">
+                  <td className="p-3 capitalize">{n.channel}</td>
+                  <td className="p-3 font-mono text-xs">{n.to}</td>
+                  <td className="p-3 text-xs"><div className="font-medium">{n.subject}</div><div className="text-gray-500 line-clamp-2 max-w-md">{n.body}</div></td>
+                  <td className="p-3"><span className={`text-xs px-2 py-1 rounded-full ${n.status === "sent" ? "bg-leaf/10 text-leaf" : "bg-yellow-100 text-yellow-800"}`}>{n.status}</span></td>
+                  <td className="p-3 text-xs text-gray-500">{new Date(n.created_at).toLocaleString()}</td>
+                </tr>
+              ))}
+              {!notifs?.length && <tr><td colSpan={5} className="p-6 text-center text-gray-400">No notifications yet. Place an order to test!</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      )}
+
       {editing && <ProductEditor product={editing} onSave={save} onClose={() => setEditing(null)} />}
+    </div>
+  );
+}
+
+function CouponManager({ coupons }) {
+  const [form, setForm] = useState({ code: "", discount_type: "percent", value: 10, min_order: 0, max_discount: "", active: true });
+  const create = async (e) => {
+    e.preventDefault();
+    try {
+      const payload = { ...form, max_discount: form.max_discount ? +form.max_discount : null };
+      await api.post("/admin/coupons", payload);
+      toast.success("Coupon created");
+      setForm({ code: "", discount_type: "percent", value: 10, min_order: 0, max_discount: "", active: true });
+      mutate("/admin/coupons");
+    } catch (err) {
+      toast.error(errMsg(err, "Failed to create"));
+    }
+  };
+  const remove = async (id) => {
+    if (!window.confirm("Delete coupon?")) return;
+    await api.delete(`/admin/coupons/${id}`);
+    mutate("/admin/coupons");
+  };
+  return (
+    <div className="grid lg:grid-cols-[1fr_360px] gap-6" data-testid="admin-coupons">
+      <div className="card-soft overflow-x-auto">
+        <table className="w-full text-sm">
+          <thead className="bg-cream text-left">
+            <tr><th className="p-3">Code</th><th className="p-3">Type</th><th className="p-3">Value</th><th className="p-3">Min Order</th><th className="p-3"></th></tr>
+          </thead>
+          <tbody>
+            {(coupons || []).map((c) => (
+              <tr key={c.id} className="border-t border-soft" data-testid={`coupon-row-${c.code}`}>
+                <td className="p-3 font-mono">{c.code}</td>
+                <td className="p-3 capitalize">{c.discount_type}</td>
+                <td className="p-3">{c.discount_type === "percent" ? `${c.value}%` : `₹${c.value}`}</td>
+                <td className="p-3">₹{c.min_order}</td>
+                <td className="p-3"><button onClick={() => remove(c.id)} className="text-red-500 text-xs hover:underline" data-testid={`coupon-delete-${c.code}`}>Delete</button></td>
+              </tr>
+            ))}
+            {!coupons?.length && <tr><td colSpan={5} className="p-6 text-center text-gray-400">No coupons yet</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      <form onSubmit={create} className="card-soft p-4 space-y-2 h-fit" data-testid="coupon-create-form">
+        <h3 className="font-heading text-lg">New Coupon</h3>
+        <input className="input-soft" required placeholder="CODE (e.g. NEW100)" value={form.code} onChange={(e) => setForm({ ...form, code: e.target.value.toUpperCase() })} data-testid="coupon-code-input" />
+        <select className="input-soft" value={form.discount_type} onChange={(e) => setForm({ ...form, discount_type: e.target.value })} data-testid="coupon-type-select">
+          <option value="percent">Percent</option>
+          <option value="flat">Flat</option>
+        </select>
+        <input type="number" className="input-soft" placeholder="Value (10 = 10%/₹10)" value={form.value} onChange={(e) => setForm({ ...form, value: +e.target.value })} data-testid="coupon-value-input" />
+        <input type="number" className="input-soft" placeholder="Min order ₹" value={form.min_order} onChange={(e) => setForm({ ...form, min_order: +e.target.value })} data-testid="coupon-min-input" />
+        {form.discount_type === "percent" && (
+          <input type="number" className="input-soft" placeholder="Max discount ₹ (optional)" value={form.max_discount} onChange={(e) => setForm({ ...form, max_discount: e.target.value })} />
+        )}
+        <button type="submit" className="btn-primary w-full justify-center" data-testid="coupon-create-btn">Create</button>
+      </form>
     </div>
   );
 }

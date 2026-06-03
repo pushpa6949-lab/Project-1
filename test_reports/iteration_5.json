@@ -1,0 +1,53 @@
+{
+  "summary": "Full backend + frontend testing of 6 new features (Wishlist, Reviews, Coupons, Blog, Notifications, Multi-image) + CORS regression + Google session_token Bearer fallback. 80/80 backend pytest cases pass (41 new file + 39 existing). All 6 frontend features visually verified end-to-end. ONE frontend bug found: Blog markdown renderer is too simplistic and corrupts mixed h2+list+bold sections. All other flows (wishlist toggle on Home/Products, /wishlist page, gallery zoom + thumbnail switching, review submit + rating recompute, coupon WELCOME10 apply + invalid-code no-crash, admin coupon list, admin notifications tab with mocked email+whatsapp rows after COD order) work correctly. CORS preflight OK, withCredentials removal verified — Bearer interceptor sends jwt OR session_token; backend get_current_user accepts cookie / Bearer JWT / Bearer session_token.",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Blog.jsx BlogPost markdown renderer",
+        "issue": "Custom renderer splits body only on '\\n\\n'. When a section is '## Heading\\n- **item1**\\n- **item2**', the entire block starts with '## ' so it is rendered as a single <h2> containing the bullets and **bold** as raw plain text. Result: 0 <ul>, 0 <strong> on /blog/ashwagandha-stress-anxiety-guide while literal '**' characters are visible. Visual confirms sections like 'How To Use - **Powder**: 1 tsp ...' rendered as one giant heading.",
+        "selector": "[data-testid=\"blog-body\"]",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": [
+      {
+        "screen": "/blog/:slug",
+        "issues": ["Markdown body looks broken on all 4 seeded posts due to renderer bug above — needs proper md parsing (react-markdown) or recursive section split."]
+      }
+    ]
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_six_features.py",
+    "/app/test_reports/pytest/iter5_six.xml",
+    "/app/test_reports/pytest/iter5_all.xml"
+  ],
+  "action_items": [
+    "Fix Blog body markdown rendering in /app/frontend/src/pages/Blog.jsx — either install/use react-markdown OR fix the splitter to: 1) for '## H' blocks, render the first line as <h2> and the rest as nested paragraphs/list, and 2) detect '- ' lists inside such blocks, and 3) keep renderBold() working for those nested lines. Currently only top-level '- ' paragraphs get list treatment; sections mixed under headings lose all formatting."
+  ],
+  "critical_code_review_comments": [
+    "server.py is 1325 lines — consider splitting into routers (auth, products, checkout, wishlist, reviews, coupons, blog, notifications, admin) for maintainability (>700 line guideline).",
+    "_log_notification has dead branches: 'sent = False' inside both SEND_KEY_PRESENT and TWILIO_PRESENT — should at least set sent=True optimistically or log an explicit 'real-send TBD' marker; right now status is always 'mocked' regardless.",
+    "Checkout coupon application silently ignores invalid/below-min-order coupons (no error returned to client) while /api/coupons/validate properly errors — slight UX inconsistency; not a blocker because frontend pre-validates via /coupons/validate before applying.",
+    "Reviews endpoint accepts arbitrary user_name from token — fine; recomputes aggregate atomically after each submit (good).",
+    "Wishlist toggle is idempotent and returns final state — good API design.",
+    "CORS regex middleware + ingress wildcard combo is correctly handled now that withCredentials=false on the client; preflight returns ACAO=*."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_six_features.py (new — 41 pytest cases)"
+  ],
+  "success_rate": {
+    "backend": "100% (80/80 pytest cases pass: 41 new + 39 existing)",
+    "frontend": "95% (6/6 feature flows work; 1 UI rendering bug on blog markdown)"
+  },
+  "test_credentials": "Admin: admin@ayurvriksh.com / Admin@123. Test user created during run: testfe<ts>@example.com / Passw0rd!. Seeded coupons confirmed live: WELCOME10 (10% off ≥₹299, max ₹200), AYUSH50 (flat ₹50 off ≥₹499), WELLNESS20 (20% off ≥₹999, max ₹500).",
+  "seed_data_creation": "Tests create TEST_-prefixed users, TEST_-prefixed coupons (deleted after), TEST_-prefixed blog posts (deleted after), and an order to validate notifications. Reviews are upserted (one per user). No DB pollution from coupon/blog (cleanup in tests). Notification rows for COD orders persist by design.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All 6 new features backend = green (test_six_features.py, 41 cases). Frontend: Wishlist (Home, Products, /wishlist), Gallery (thumbs+zoom+close), Reviews (submit, recompute, list), Coupons (apply/remove/invalid no-crash), Admin tabs (coupons CRUD UI, notifications mocked rows after order) all verified via Playwright. The ONLY remaining bug: Blog.jsx BlogPost renderer can't handle mixed h2+list+bold within one '\\n\\n'-separated block. Once main agent fixes the renderer (probably with react-markdown), re-test /blog/ashwagandha-stress-anxiety-guide and check >=3 <h2>, >=4 <li>, >=4 <strong>, and ZERO literal '**'/' ## ' in innerText. Backend CORS regression is clear, Google session_token Bearer fallback confirmed via Mongo-inserted session row.",
+  "rca of the issue": "Blog markdown bug RCA — Blog.jsx splits body on '\\n\\n' giving section blocks. Each block is matched with three rules: startsWith('## ') -> <h2>{para.replace('## ','')}</h2>, startsWith('- ') -> <ul>, else <p>renderBold</p>. Seeded body for posts joins '## Heading' with bullets/numbered items using single '\\n' (not '\\n\\n'), so the entire section sits in ONE block that triggers the h2 rule. The replace('## ','') strips only the first occurrence, leaving the rest as raw text inside the h2 — bullets show as '-', bold shows as '**...**'. Reproduction: visit /blog/ashwagandha-stress-anxiety-guide and observe sections 'How To Use' and 'Who Should Avoid'. Mitigation: either (a) replace the manual renderer with react-markdown (recommended), or (b) split each section into lines, render the first line as <h2>, then re-process the remaining lines as a sub-document (recursively apply paragraph/list/bold rules), or (c) update seed_blog() body strings to put '\\n\\n' between every sub-paragraph so the existing splitter works — but that's brittle."
+}

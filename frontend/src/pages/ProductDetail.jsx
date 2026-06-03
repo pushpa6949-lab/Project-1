@@ -5,6 +5,9 @@ import { Star, ShoppingBag, Plus, Minus, Leaf, ShieldCheck, Heart } from "lucide
 import { api, formatINR } from "@/lib/api";
 import { useApp } from "@/context/AppContext";
 import { toast } from "sonner";
+import ProductGallery from "@/components/ProductGallery";
+import ProductReviews from "@/components/ProductReviews";
+import WishlistButton from "@/components/WishlistButton";
 
 const fetcher = (url) => api.get(url).then((r) => r.data);
 
@@ -27,22 +30,27 @@ export default function ProductDetail() {
     navigate("/cart");
   };
 
+  const images = (p.images && p.images.length > 0) ? p.images : [p.image];
+
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-10" data-testid="product-detail-page">
-      <div className="grid md:grid-cols-2 gap-10">
-        <div className="card-soft overflow-hidden">
-          <img src={p.image} alt={p.name} className="w-full aspect-square object-cover" />
+      <div className="grid md:grid-cols-2 gap-8 lg:gap-10">
+        <div className="relative">
+          <div className="absolute top-3 right-3 z-10">
+            <WishlistButton product={p} size={22} />
+          </div>
+          <ProductGallery images={images} name={p.name} />
         </div>
         <div>
           <p className="text-bark text-xs uppercase tracking-[0.25em] mb-2">Ayurvedic Remedy</p>
-          <h1 className="font-heading text-3xl sm:text-4xl mb-3" data-testid="product-name">{p.name}</h1>
+          <h1 className="font-heading text-2xl sm:text-3xl lg:text-4xl mb-3" data-testid="product-name">{p.name}</h1>
           <div className="flex items-center gap-2 text-sm mb-4">
             <Star className="w-4 h-4 text-bark fill-current" />
             <span className="font-medium">{p.rating}</span>
             <span className="text-gray-400">({p.reviews_count} reviews)</span>
           </div>
-          <div className="flex items-baseline gap-3 mb-5">
-            <span className="font-heading text-3xl text-leaf" data-testid="product-price">{formatINR(p.price)}</span>
+          <div className="flex flex-wrap items-baseline gap-3 mb-5">
+            <span className="font-heading text-2xl sm:text-3xl text-leaf" data-testid="product-price">{formatINR(p.price)}</span>
             {p.mrp > p.price && <span className="text-gray-400 line-through">{formatINR(p.mrp)}</span>}
             {p.mrp > p.price && (
               <span className="text-xs bg-bark/10 text-bark px-2 py-0.5 rounded-full">
@@ -60,7 +68,7 @@ export default function ProductDetail() {
             ))}
           </div>
 
-          <div className="flex items-center gap-4 mb-6">
+          <div className="flex flex-wrap items-center gap-3 mb-6">
             <div className="flex items-center border border-soft rounded-full">
               <button onClick={() => setQty(Math.max(1, qty - 1))} className="p-2.5" data-testid="qty-decrement"><Minus className="w-4 h-4" /></button>
               <span className="w-10 text-center font-medium" data-testid="qty-value">{qty}</span>
@@ -97,6 +105,8 @@ export default function ProductDetail() {
           </div>
         </div>
       </div>
+
+      <ProductReviews productId={p.id} />
     </div>
   );
 }

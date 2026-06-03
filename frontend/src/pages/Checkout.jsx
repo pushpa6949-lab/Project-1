@@ -9,7 +9,6 @@ export default function Checkout() {
   const { cart, cartTotal, clearCart, user } = useApp();
   const navigate = useNavigate();
   const shipping = cartTotal >= 499 ? 0 : 49;
-  const grand = cartTotal + shipping;
 
   const [addr, setAddr] = useState({
     name: user?.name || "", phone: user?.phone || "",
@@ -18,6 +17,32 @@ export default function Checkout() {
   const [guestEmail, setGuestEmail] = useState("");
   const [payment, setPayment] = useState("cod");
   const [loading, setLoading] = useState(false);
+  const [couponInput, setCouponInput] = useState("");
+  const [coupon, setCoupon] = useState(null); // { code, discount }
+  const [applying, setApplying] = useState(false);
+
+  const discount = coupon?.discount || 0;
+  const grand = Math.max(0, cartTotal + shipping - discount);
+
+  const applyCoupon = async () => {
+    if (!couponInput.trim()) return;
+    setApplying(true);
+    try {
+      const { data } = await api.post("/coupons/validate", {
+        code: couponInput.trim(),
+        subtotal: cartTotal,
+      });
+      setCoupon({ code: data.code, discount: data.discount });
+      toast.success(data.message);
+    } catch (err) {
+      setCoupon(null);
+      toast.error(errMsg(err, "Invalid coupon"));
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  const removeCoupon = () => { setCoupon(null); setCouponInput(""); };
 
   if (cart.length === 0) {
     return <div className="text-center py-20" data-testid="checkout-empty">Your cart is empty. <button onClick={() => navigate("/products")} className="text-leaf underline">Shop now</button></div>;
@@ -35,6 +60,7 @@ export default function Checkout() {
           origin_url: window.location.origin,
           guest_email: user ? undefined : guestEmail,
           guest_name: user ? undefined : addr.name,
+          coupon_code: coupon?.code || undefined,
         });
         if (data.url) {
           window.location.href = data.url;
@@ -49,6 +75,7 @@ export default function Checkout() {
         payment_method: payment,
         guest_email: user ? undefined : guestEmail,
         guest_name: user ? undefined : addr.name,
+        coupon_code: coupon?.code || undefined,
       };
       const { data } = await api.post("/checkout", payload);
       const orderId = data.order.id;
@@ -135,7 +162,35 @@ export default function Checkout() {
           <div className="border-t border-soft pt-3 space-y-1 text-sm">
             <div className="flex justify-between"><span>Subtotal</span><span>{formatINR(cartTotal)}</span></div>
             <div className="flex justify-between"><span>Shipping</span><span>{shipping === 0 ? "FREE" : formatINR(shipping)}</span></div>
+            {discount > 0 && (
+              <div className="flex justify-between text-leaf" data-testid="checkout-discount-row">
+                <span>Discount ({coupon.code})</span><span>− {formatINR(discount)}</span>
+              </div>
+            )}
           </div>
+
+          <div className="border-t border-soft pt-3 mt-3">
+            {coupon ? (
+              <div className="flex items-center justify-between bg-cream px-3 py-2 rounded-lg text-sm" data-testid="coupon-applied">
+                <span className="text-leaf font-medium">✓ {coupon.code} applied</span>
+                <button type="button" onClick={removeCoupon} className="text-xs text-gray-500 hover:text-red-500" data-testid="coupon-remove-btn">Remove</button>
+              </div>
+            ) : (
+              <div className="flex gap-2">
+                <input
+                  className="input-soft !py-2 text-sm flex-1"
+                  placeholder="Coupon code (try WELCOME10)"
+                  value={couponInput}
+                  onChange={(e) => setCouponInput(e.target.value.toUpperCase())}
+                  data-testid="coupon-input"
+                />
+                <button type="button" onClick={applyCoupon} disabled={applying} className="btn-outline !py-2 !px-4 text-sm" data-testid="coupon-apply-btn">
+                  {applying ? "..." : "Apply"}
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="border-t border-soft pt-3 mt-3 flex justify-between font-heading text-lg mb-4">
             <span>Total</span><span className="text-leaf" data-testid="checkout-total">{formatINR(grand)}</span>
           </div>

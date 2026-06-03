@@ -24,12 +24,8 @@ export default function AuthCallback() {
 
     (async () => {
       try {
-        const { data } = await api.post(
-          "/auth/google/session",
-          { session_id },
-          { withCredentials: true }
-        );
-        // Also store as bearer token fallback so existing axios interceptor flow works
+        const { data } = await api.post("/auth/google/session", { session_id });
+        // Use session_token as Bearer (works regardless of cookie/CORS env)
         if (data.session_token) localStorage.setItem("ayur_token_session", data.session_token);
         await refreshUser();
         toast.success(`Welcome, ${data.user.name.split(" ")[0]}!`);
