@@ -1,89 +1,692 @@
-from fastapi import FastAPI, APIRouter
-from dotenv import load_dotenv
-from starlette.middleware.cors import CORSMiddleware
-from motor.motor_asyncio import AsyncIOMotorClient
+"""Ayurvedic E-commerce Backend (FastAPI + MongoDB)."""
 import os
-import logging
-from pathlib import Path
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List
 import uuid
-from datetime import datetime, timezone
+import jwt
+import bcrypt
+from datetime import datetime, timedelta, timezone
+from typing import Optional, List, Annotated
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException, Depends, status, Request
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
+from motor.motor_asyncio import AsyncIOMotorClient
+from bson import ObjectId
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MONGO_URL = os.environ.get("MONGO_URL")
+DB_NAME = os.environ.get("DB_NAME")
+JWT_SECRET = os.environ.get("JWT_SECRET", "ayur-secret-change-in-prod-2026")
+JWT_ALGO = "HS256"
+JWT_EXP_DAYS = 30
+
+# --- DB Setup ---
+mongo_client = AsyncIOMotorClient(MONGO_URL)
+db = mongo_client[DB_NAME]
 
 
-ROOT_DIR = Path(__file__).parent
-load_dotenv(ROOT_DIR / '.env')
-
-# MongoDB connection
-mongo_url = os.environ['MONGO_URL']
-client = AsyncIOMotorClient(mongo_url)
-db = client[os.environ['DB_NAME']]
-
-# Create the main app without a prefix
-app = FastAPI()
-
-# Create a router with the /api prefix
-api_router = APIRouter(prefix="/api")
+def now_utc():
+    return datetime.now(timezone.utc).isoformat()
 
 
-# Define Models
-class StatusCheck(BaseModel):
-    model_config = ConfigDict(extra="ignore")  # Ignore MongoDB's _id field
-    
-    id: str = Field(default_factory=lambda: str(uuid.uuid4()))
-    client_name: str
-    timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+# --- Helpers / Schemas ---
+def to_oid_str(v):
+    if isinstance(v, ObjectId):
+        return str(v)
+    return v
 
-class StatusCheckCreate(BaseModel):
-    client_name: str
 
-# Add your routes to the router instead of directly to app
-@api_router.get("/")
-async def root():
-    return {"message": "Hello World"}
+PyObjectId = Annotated[str, BeforeValidator(to_oid_str)]
 
-@api_router.post("/status", response_model=StatusCheck)
-async def create_status_check(input: StatusCheckCreate):
-    status_dict = input.model_dump()
-    status_obj = StatusCheck(**status_dict)
-    
-    # Convert to dict and serialize datetime to ISO string for MongoDB
-    doc = status_obj.model_dump()
-    doc['timestamp'] = doc['timestamp'].isoformat()
-    
-    _ = await db.status_checks.insert_one(doc)
-    return status_obj
 
-@api_router.get("/status", response_model=List[StatusCheck])
-async def get_status_checks():
-    # Exclude MongoDB's _id field from the query results
-    status_checks = await db.status_checks.find({}, {"_id": 0}).to_list(1000)
-    
-    # Convert ISO string timestamps back to datetime objects
-    for check in status_checks:
-        if isinstance(check['timestamp'], str):
-            check['timestamp'] = datetime.fromisoformat(check['timestamp'])
-    
-    return status_checks
+class BaseDoc(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, arbitrary_types_allowed=True)
 
-# Include the router in the main app
-app.include_router(api_router)
+
+# Auth
+class SignupReq(BaseModel):
+    name: str
+    email: EmailStr
+    password: str
+    phone: Optional[str] = None
+
+
+class LoginReq(BaseModel):
+    email: EmailStr
+    password: str
+
+
+class UserOut(BaseModel):
+    id: str
+    name: str
+    email: str
+    phone: Optional[str] = None
+    role: str = "user"
+
+
+# Product
+class Product(BaseModel):
+    id: Optional[str] = None
+    name: str
+    slug: str
+    description: str
+    price: float
+    mrp: float
+    image: str
+    images: List[str] = []
+    health_concerns: List[str] = []  # ["digestion", "immunity", "hair_fall", "joint_pain", "stress", "skin"]
+    doshas: List[str] = []  # ["vata", "pitta", "kapha"]
+    ingredients: List[dict] = []  # [{name, benefit}]
+    benefits: List[str] = []
+    dosage: str = ""
+    stock: int = 100
+    rating: float = 4.5
+    reviews_count: int = 0
+    badges: List[str] = []  # ["100% Natural", "Ayush Certified"]
+    featured: bool = False
+
+
+class CartItem(BaseModel):
+    product_id: str
+    qty: int
+
+
+class AddToCartReq(BaseModel):
+    product_id: str
+    qty: int = 1
+
+
+class CheckoutReq(BaseModel):
+    items: List[CartItem]
+    address: dict  # {name, phone, line1, city, state, pincode}
+    payment_method: str  # "cod" | "razorpay"
+    guest_email: Optional[EmailStr] = None
+    guest_name: Optional[str] = None
+
+
+class ConsultationReq(BaseModel):
+    name: str
+    phone: str
+    email: Optional[EmailStr] = None
+    concern: str
+    preferred_time: str
+    notes: Optional[str] = None
+
+
+# --- App / Lifecycle ---
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    await seed_products()
+    await seed_admin()
+    yield
+    mongo_client.close()
+
+
+app = FastAPI(title="Ayur Vriksh API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
+    allow_origins=["*"],
     allow_credentials=True,
-    allow_origins=os.environ.get('CORS_ORIGINS', '*').split(','),
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Configure logging
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
-)
-logger = logging.getLogger(__name__)
+security = HTTPBearer(auto_error=False)
 
-@app.on_event("shutdown")
-async def shutdown_db_client():
-    client.close()
+
+# --- Auth Helpers ---
+def hash_password(pw: str) -> str:
+    return bcrypt.hashpw(pw.encode(), bcrypt.gensalt()).decode()
+
+
+def verify_password(pw: str, hashed: str) -> bool:
+    try:
+        return bcrypt.checkpw(pw.encode(), hashed.encode())
+    except Exception:
+        return False
+
+
+def create_token(user_id: str, role: str) -> str:
+    payload = {
+        "sub": user_id,
+        "role": role,
+        "exp": datetime.now(timezone.utc) + timedelta(days=JWT_EXP_DAYS),
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm=JWT_ALGO)
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+) -> dict:
+    if not credentials:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    try:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGO])
+    except jwt.PyJWTError:
+        raise HTTPException(status_code=401, detail="Invalid token")
+    user = await db.users.find_one({"_id": payload["sub"]})
+    if not user:
+        raise HTTPException(status_code=401, detail="User not found")
+    return user
+
+
+async def get_optional_user(
+    credentials: HTTPAuthorizationCredentials = Depends(security),
+) -> Optional[dict]:
+    if not credentials:
+        return None
+    try:
+        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGO])
+        return await db.users.find_one({"_id": payload["sub"]})
+    except Exception:
+        return None
+
+
+async def require_admin(user: dict = Depends(get_current_user)) -> dict:
+    if user.get("role") != "admin":
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return user
+
+
+def user_to_out(u: dict) -> UserOut:
+    return UserOut(
+        id=u["_id"], name=u["name"], email=u["email"],
+        phone=u.get("phone"), role=u.get("role", "user"),
+    )
+
+
+def serialize(doc: dict) -> dict:
+    if not doc:
+        return doc
+    doc = dict(doc)
+    if "_id" in doc:
+        doc["id"] = doc.pop("_id")
+    return doc
+
+
+# --- Routes ---
+@app.get("/api/")
+async def root():
+    return {"app": "Ayur Vriksh", "status": "ok"}
+
+
+# Auth
+@app.post("/api/auth/signup")
+async def signup(req: SignupReq):
+    existing = await db.users.find_one({"email": req.email.lower()})
+    if existing:
+        raise HTTPException(status_code=400, detail="Email already registered")
+    user_id = str(uuid.uuid4())
+    user_doc = {
+        "_id": user_id,
+        "name": req.name,
+        "email": req.email.lower(),
+        "phone": req.phone,
+        "password_hash": hash_password(req.password),
+        "role": "user",
+        "created_at": now_utc(),
+    }
+    await db.users.insert_one(user_doc)
+    token = create_token(user_id, "user")
+    return {"token": token, "user": user_to_out(user_doc).model_dump()}
+
+
+@app.post("/api/auth/login")
+async def login(req: LoginReq):
+    user = await db.users.find_one({"email": req.email.lower()})
+    if not user or not verify_password(req.password, user["password_hash"]):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+    token = create_token(user["_id"], user.get("role", "user"))
+    return {"token": token, "user": user_to_out(user).model_dump()}
+
+
+@app.get("/api/auth/me")
+async def me(user=Depends(get_current_user)):
+    return user_to_out(user).model_dump()
+
+
+# Products
+@app.get("/api/products")
+async def list_products(
+    concern: Optional[str] = None,
+    dosha: Optional[str] = None,
+    q: Optional[str] = None,
+    featured: Optional[bool] = None,
+    limit: int = 100,
+):
+    query = {}
+    if concern:
+        query["health_concerns"] = concern
+    if dosha:
+        query["doshas"] = dosha
+    if featured is not None:
+        query["featured"] = featured
+    if q:
+        # Hindi/Hinglish friendly: substring case-insensitive on name + description + ingredients
+        regex = {"$regex": q, "$options": "i"}
+        query["$or"] = [
+            {"name": regex}, {"description": regex},
+            {"slug": regex}, {"keywords": regex},
+        ]
+    cursor = db.products.find(query).limit(limit)
+    return [serialize(p) async for p in cursor]
+
+
+@app.get("/api/products/{slug}")
+async def get_product(slug: str):
+    p = await db.products.find_one({"slug": slug})
+    if not p:
+        raise HTTPException(status_code=404, detail="Product not found")
+    return serialize(p)
+
+
+# Categories
+@app.get("/api/categories")
+async def categories():
+    return {
+        "health_concerns": [
+            {"key": "digestion", "label": "Digestion", "icon": "Leaf",
+             "image": "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "immunity", "label": "Immunity", "icon": "Shield",
+             "image": "https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "hair_fall", "label": "Hair Fall", "icon": "Sparkles",
+             "image": "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "joint_pain", "label": "Joint Pain", "icon": "Activity",
+             "image": "https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "stress", "label": "Stress & Sleep", "icon": "Moon",
+             "image": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "skin", "label": "Skin Care", "icon": "Flower",
+             "image": "https://images.pexels.com/photos/6978215/pexels-photo-6978215.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+        ],
+        "doshas": [
+            {"key": "vata", "label": "Vata", "desc": "Air & Space — Balance with grounding herbs",
+             "image": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "pitta", "label": "Pitta", "desc": "Fire & Water — Cooling and calming herbs",
+             "image": "https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+            {"key": "kapha", "label": "Kapha", "desc": "Earth & Water — Energizing herbs",
+             "image": "https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"},
+        ],
+    }
+
+
+# Checkout / Orders
+@app.post("/api/checkout")
+async def checkout(req: CheckoutReq, user: Optional[dict] = Depends(get_optional_user)):
+    # Compute total
+    total = 0.0
+    items_detail = []
+    for item in req.items:
+        p = await db.products.find_one({"_id": item.product_id})
+        if not p:
+            raise HTTPException(status_code=404, detail=f"Product {item.product_id} not found")
+        subtotal = float(p["price"]) * item.qty
+        total += subtotal
+        items_detail.append({
+            "product_id": item.product_id,
+            "name": p["name"],
+            "image": p["image"],
+            "price": p["price"],
+            "qty": item.qty,
+            "subtotal": subtotal,
+        })
+
+    shipping = 0 if total >= 499 else 49
+    grand_total = total + shipping
+
+    order_id = "AYR" + uuid.uuid4().hex[:10].upper()
+    order_doc = {
+        "_id": order_id,
+        "user_id": user["_id"] if user else None,
+        "guest_email": req.guest_email,
+        "guest_name": req.guest_name,
+        "items": items_detail,
+        "address": req.address,
+        "payment_method": req.payment_method,
+        "subtotal": total,
+        "shipping": shipping,
+        "total": grand_total,
+        "status": "confirmed" if req.payment_method == "cod" else "pending_payment",
+        "created_at": now_utc(),
+    }
+    await db.orders.insert_one(order_doc)
+
+    # Mock Razorpay order id if needed
+    razorpay = None
+    if req.payment_method == "razorpay":
+        razorpay = {
+            "razorpay_order_id": "order_mock_" + uuid.uuid4().hex[:12],
+            "key_id": "rzp_test_MOCK_KEY",
+            "amount": int(grand_total * 100),
+            "currency": "INR",
+            "demo_mode": True,
+        }
+
+    return {"order": serialize(order_doc), "razorpay": razorpay}
+
+
+@app.post("/api/orders/{order_id}/mock-pay")
+async def mock_pay(order_id: str):
+    """Mock Razorpay payment confirmation (demo mode)."""
+    o = await db.orders.find_one({"_id": order_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Order not found")
+    await db.orders.update_one({"_id": order_id}, {"$set": {"status": "paid", "paid_at": now_utc()}})
+    return {"status": "paid", "order_id": order_id}
+
+
+@app.get("/api/orders/{order_id}")
+async def get_order(order_id: str):
+    o = await db.orders.find_one({"_id": order_id})
+    if not o:
+        raise HTTPException(status_code=404, detail="Order not found")
+    return serialize(o)
+
+
+@app.get("/api/my/orders")
+async def my_orders(user=Depends(get_current_user)):
+    cursor = db.orders.find({"user_id": user["_id"]}).sort("created_at", -1)
+    return [serialize(o) async for o in cursor]
+
+
+# Doctor Consultation
+@app.post("/api/consultations")
+async def book_consultation(req: ConsultationReq):
+    cid = str(uuid.uuid4())
+    doc = {
+        "_id": cid,
+        "name": req.name,
+        "phone": req.phone,
+        "email": req.email,
+        "concern": req.concern,
+        "preferred_time": req.preferred_time,
+        "notes": req.notes,
+        "status": "pending",
+        "created_at": now_utc(),
+    }
+    await db.consultations.insert_one(doc)
+    return {"id": cid, "message": "Consultation booked. Our Ayurvedic doctor will contact you shortly."}
+
+
+# --- Admin Endpoints ---
+@app.get("/api/admin/products")
+async def admin_list_products(admin=Depends(require_admin)):
+    return [serialize(p) async for p in db.products.find()]
+
+
+@app.post("/api/admin/products")
+async def admin_create_product(p: Product, admin=Depends(require_admin)):
+    if not p.id:
+        p.id = str(uuid.uuid4())
+    doc = p.model_dump()
+    doc["_id"] = doc.pop("id")
+    await db.products.insert_one(doc)
+    return serialize(doc)
+
+
+@app.put("/api/admin/products/{product_id}")
+async def admin_update_product(product_id: str, p: Product, admin=Depends(require_admin)):
+    doc = p.model_dump(exclude={"id"})
+    res = await db.products.update_one({"_id": product_id}, {"$set": doc})
+    if res.matched_count == 0:
+        raise HTTPException(status_code=404, detail="Not found")
+    updated = await db.products.find_one({"_id": product_id})
+    return serialize(updated)
+
+
+@app.delete("/api/admin/products/{product_id}")
+async def admin_delete_product(product_id: str, admin=Depends(require_admin)):
+    res = await db.products.delete_one({"_id": product_id})
+    return {"deleted": res.deleted_count}
+
+
+@app.get("/api/admin/orders")
+async def admin_list_orders(admin=Depends(require_admin)):
+    return [serialize(o) async for o in db.orders.find().sort("created_at", -1)]
+
+
+@app.get("/api/admin/consultations")
+async def admin_list_consultations(admin=Depends(require_admin)):
+    return [serialize(c) async for c in db.consultations.find().sort("created_at", -1)]
+
+
+@app.get("/api/admin/stats")
+async def admin_stats(admin=Depends(require_admin)):
+    return {
+        "products": await db.products.count_documents({}),
+        "orders": await db.orders.count_documents({}),
+        "users": await db.users.count_documents({}),
+        "consultations": await db.consultations.count_documents({}),
+    }
+
+
+# --- Seeders ---
+async def seed_admin():
+    existing = await db.users.find_one({"email": "admin@ayurvriksh.com"})
+    if existing:
+        return
+    await db.users.insert_one({
+        "_id": str(uuid.uuid4()),
+        "name": "Admin",
+        "email": "admin@ayurvriksh.com",
+        "password_hash": hash_password("Admin@123"),
+        "role": "admin",
+        "created_at": now_utc(),
+    })
+
+
+async def seed_products():
+    if await db.products.count_documents({}) > 0:
+        return
+
+    products = [
+        {
+            "name": "Ashwagandha Root Powder",
+            "slug": "ashwagandha-root-powder",
+            "description": "Pure organic Ashwagandha powder to relieve stress, boost energy and improve sleep. Sourced from Rajasthan farms.",
+            "price": 449, "mrp": 599,
+            "image": "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["stress", "immunity"],
+            "doshas": ["vata", "kapha"],
+            "ingredients": [
+                {"name": "Ashwagandha (Withania somnifera)", "benefit": "Adaptogen, reduces cortisol & stress"},
+                {"name": "Organic Rajasthan Sourced", "benefit": "Pure, no fillers"},
+            ],
+            "benefits": ["Reduces stress & anxiety", "Improves sleep quality", "Boosts stamina", "Supports immunity"],
+            "dosage": "1 tsp (3g) with warm milk twice daily after meals.",
+            "stock": 80, "rating": 4.7, "reviews_count": 312,
+            "badges": ["100% Natural", "Ayush Certified", "No Side Effects"],
+            "featured": True,
+            "keywords": "ashwagandha stress anxiety neend ki dawa tension",
+        },
+        {
+            "name": "Triphala Churna",
+            "slug": "triphala-churna",
+            "description": "Classical Triphala blend of Amalaki, Bibhitaki & Haritaki. Supports digestion, detox, and gut health.",
+            "price": 249, "mrp": 349,
+            "image": "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["digestion", "immunity"],
+            "doshas": ["vata", "pitta", "kapha"],
+            "ingredients": [
+                {"name": "Amalaki (Amla)", "benefit": "Vitamin C, cooling"},
+                {"name": "Bibhitaki", "benefit": "Cleanses respiratory tract"},
+                {"name": "Haritaki", "benefit": "Mild laxative, gut cleanser"},
+            ],
+            "benefits": ["Improves digestion", "Detoxifies the body", "Promotes healthy bowel", "Rich in antioxidants"],
+            "dosage": "1 tsp with warm water at bedtime.",
+            "stock": 150, "rating": 4.6, "reviews_count": 521,
+            "badges": ["100% Natural", "Ayush Certified", "Cruelty-Free"],
+            "featured": True,
+            "keywords": "triphala digestion kabz ki dawa pet saaf detox",
+        },
+        {
+            "name": "Brahmi Hair Oil",
+            "slug": "brahmi-hair-oil",
+            "description": "Cold-pressed Brahmi & Bhringraj infused hair oil for hair fall control & scalp nourishment.",
+            "price": 379, "mrp": 499,
+            "image": "https://images.pexels.com/photos/6978215/pexels-photo-6978215.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/6978215/pexels-photo-6978215.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["hair_fall"],
+            "doshas": ["pitta", "vata"],
+            "ingredients": [
+                {"name": "Brahmi", "benefit": "Strengthens hair roots"},
+                {"name": "Bhringraj", "benefit": "Prevents premature greying"},
+                {"name": "Coconut Oil", "benefit": "Deep nourishment"},
+            ],
+            "benefits": ["Controls hair fall", "Promotes growth", "Reduces dandruff", "Cools the scalp"],
+            "dosage": "Massage 1 tsp into scalp 2-3 times a week. Leave overnight.",
+            "stock": 60, "rating": 4.5, "reviews_count": 198,
+            "badges": ["100% Natural", "Cruelty-Free", "No Side Effects"],
+            "featured": True,
+            "keywords": "brahmi bhringraj hair oil baal jhadne ki dawa hair fall",
+        },
+        {
+            "name": "Joint Care Capsules",
+            "slug": "joint-care-capsules",
+            "description": "Shallaki, Ashwagandha & Turmeric capsules for joint comfort and mobility.",
+            "price": 549, "mrp": 749,
+            "image": "https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["joint_pain"],
+            "doshas": ["vata", "kapha"],
+            "ingredients": [
+                {"name": "Shallaki (Boswellia)", "benefit": "Anti-inflammatory"},
+                {"name": "Turmeric (Curcumin)", "benefit": "Joint comfort"},
+                {"name": "Ashwagandha", "benefit": "Strength"},
+            ],
+            "benefits": ["Eases joint stiffness", "Improves flexibility", "Supports cartilage", "Natural anti-inflammatory"],
+            "dosage": "1 capsule twice daily after meals.",
+            "stock": 100, "rating": 4.4, "reviews_count": 142,
+            "badges": ["100% Natural", "Ayush Certified"],
+            "featured": False,
+            "keywords": "joint pain ghutne ka dard shallaki haldi capsules",
+        },
+        {
+            "name": "Chyawanprash Premium",
+            "slug": "chyawanprash-premium",
+            "description": "Traditional Chyawanprash with 40+ herbs, pure Amla & cow ghee. Family immunity formula.",
+            "price": 599, "mrp": 799,
+            "image": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["immunity"],
+            "doshas": ["vata", "pitta", "kapha"],
+            "ingredients": [
+                {"name": "Amla", "benefit": "Vitamin C powerhouse"},
+                {"name": "40+ Ayurvedic Herbs", "benefit": "Holistic wellness"},
+                {"name": "Cow Ghee", "benefit": "Nourishing base"},
+            ],
+            "benefits": ["Boosts immunity", "Improves stamina", "Anti-aging", "Respiratory health"],
+            "dosage": "1-2 tsp daily with warm milk in morning.",
+            "stock": 200, "rating": 4.8, "reviews_count": 743,
+            "badges": ["100% Natural", "Ayush Certified", "No Side Effects"],
+            "featured": True,
+            "keywords": "chyawanprash immunity badhane ki dawa amla",
+        },
+        {
+            "name": "Kumkumadi Face Serum",
+            "slug": "kumkumadi-face-serum",
+            "description": "Saffron-infused Kumkumadi oil for radiant, even-toned skin. 100% pure.",
+            "price": 899, "mrp": 1199,
+            "image": "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["skin"],
+            "doshas": ["pitta", "vata"],
+            "ingredients": [
+                {"name": "Saffron (Kesar)", "benefit": "Brightening"},
+                {"name": "Sandalwood", "benefit": "Cooling, healing"},
+                {"name": "Sesame Oil Base", "benefit": "Nourishment"},
+            ],
+            "benefits": ["Brightens skin", "Fades dark spots", "Anti-aging", "Even skin tone"],
+            "dosage": "Apply 3-4 drops to clean face every night. Massage gently.",
+            "stock": 50, "rating": 4.7, "reviews_count": 256,
+            "badges": ["100% Natural", "Cruelty-Free"],
+            "featured": True,
+            "keywords": "kumkumadi face oil glow chehre ki chamak saffron",
+        },
+        {
+            "name": "Shatavari Powder",
+            "slug": "shatavari-powder",
+            "description": "Pure Shatavari for women's hormonal balance, vitality and reproductive health.",
+            "price": 379, "mrp": 499,
+            "image": "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["stress", "immunity"],
+            "doshas": ["pitta", "vata"],
+            "ingredients": [
+                {"name": "Shatavari (Asparagus racemosus)", "benefit": "Female tonic"},
+            ],
+            "benefits": ["Hormonal balance", "Improves vitality", "Cooling", "Lactation support"],
+            "dosage": "1 tsp with warm milk twice daily.",
+            "stock": 90, "rating": 4.6, "reviews_count": 178,
+            "badges": ["100% Natural", "Ayush Certified"],
+            "featured": False,
+            "keywords": "shatavari women hormonal balance",
+        },
+        {
+            "name": "Tulsi Drops",
+            "slug": "tulsi-drops",
+            "description": "Concentrated 5-Tulsi drops for cold, cough & immunity. Easy to consume.",
+            "price": 199, "mrp": 299,
+            "image": "https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["immunity", "stress"],
+            "doshas": ["kapha", "vata"],
+            "ingredients": [
+                {"name": "5 Types of Tulsi", "benefit": "Holistic immunity"},
+            ],
+            "benefits": ["Fights cold & cough", "Boosts immunity", "Respiratory health", "Stress relief"],
+            "dosage": "2-3 drops in warm water or tea, twice daily.",
+            "stock": 250, "rating": 4.5, "reviews_count": 432,
+            "badges": ["100% Natural", "Ayush Certified", "Cruelty-Free"],
+            "featured": False,
+            "keywords": "tulsi drops khasi cold cough immunity",
+        },
+        {
+            "name": "Manjishtha Tablets",
+            "slug": "manjishtha-tablets",
+            "description": "Blood purifier Manjishtha tablets for clear skin and detoxification.",
+            "price": 329, "mrp": 449,
+            "image": "https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["skin", "digestion"],
+            "doshas": ["pitta", "kapha"],
+            "ingredients": [
+                {"name": "Manjishtha (Rubia cordifolia)", "benefit": "Blood purifier"},
+            ],
+            "benefits": ["Clears skin", "Detoxifies blood", "Reduces acne", "Improves complexion"],
+            "dosage": "1 tablet twice daily after meals.",
+            "stock": 110, "rating": 4.3, "reviews_count": 89,
+            "badges": ["100% Natural", "Ayush Certified"],
+            "featured": False,
+            "keywords": "manjishtha skin pimples acne blood purifier",
+        },
+        {
+            "name": "Brahmi Memory Capsules",
+            "slug": "brahmi-memory-capsules",
+            "description": "Brahmi & Mandukaparni capsules to enhance memory, focus and mental clarity.",
+            "price": 469, "mrp": 599,
+            "image": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+            "images": ["https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940"],
+            "health_concerns": ["stress"],
+            "doshas": ["vata", "pitta"],
+            "ingredients": [
+                {"name": "Brahmi", "benefit": "Memory enhancer"},
+                {"name": "Mandukaparni (Gotu Kola)", "benefit": "Brain tonic"},
+            ],
+            "benefits": ["Improves memory", "Boosts focus", "Reduces anxiety", "Better sleep"],
+            "dosage": "1 capsule twice daily.",
+            "stock": 70, "rating": 4.5, "reviews_count": 167,
+            "badges": ["100% Natural", "Ayush Certified", "No Side Effects"],
+            "featured": False,
+            "keywords": "brahmi memory yaadasht focus mental clarity",
+        },
+    ]
+
+    for p in products:
+        p["_id"] = str(uuid.uuid4())
+        await db.products.insert_one(p)
