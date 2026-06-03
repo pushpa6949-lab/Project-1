@@ -1264,8 +1264,12 @@ async def seed_coupons():
 
 
 async def seed_blog():
-    if await db.blog_posts.count_documents({}) > 0:
-        return
+    # Force reseed: blog body markdown needs proper blank-line formatting
+    sample = await db.blog_posts.find_one({"slug": "ashwagandha-stress-anxiety-guide"})
+    if sample and "## Why It Works\n\nModern" in sample.get("body", ""):
+        return  # already in good format
+    if sample:
+        await db.blog_posts.delete_many({})
     posts = [
         {
             "slug": "ashwagandha-stress-anxiety-guide",
@@ -1273,7 +1277,7 @@ async def seed_blog():
             "excerpt": "Discover how 3000-year-old Ashwagandha can lower cortisol, improve sleep, and restore calm in your daily life.",
             "cover_image": "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
             "tags": ["stress", "adaptogen", "ashwagandha"],
-            "body": "Ashwagandha (Withania somnifera) is one of the most revered herbs in Ayurveda. Known as the 'King of Adaptogens', it has been used for over 3000 years to reduce stress and anxiety, increase energy, and improve concentration.\n\n## Why It Works\nModern research shows Ashwagandha can reduce cortisol (the stress hormone) by up to 30%. It works by regulating the HPA axis — your body's primary stress-response system.\n\n## How To Use\n- **Powder**: 1 tsp with warm milk before bed\n- **Capsules**: 1-2 daily after meals\n- Best taken consistently for 8-12 weeks for full benefit\n\n## Who Should Avoid\n- Pregnant or breastfeeding women\n- People on thyroid medication (consult doctor first)\n\nAyurveda is a journey, not a quick fix. Combine Ashwagandha with adequate sleep, meditation, and mindful eating for lasting calm.",
+            "body": "Ashwagandha (Withania somnifera) is one of the most revered herbs in Ayurveda. Known as the 'King of Adaptogens', it has been used for over 3000 years to reduce stress and anxiety, increase energy, and improve concentration.\n\n## Why It Works\n\nModern research shows Ashwagandha can reduce cortisol (the stress hormone) by up to 30%. It works by regulating the HPA axis — your body's primary stress-response system.\n\n## How To Use\n\n- **Powder**: 1 tsp with warm milk before bed\n- **Capsules**: 1-2 daily after meals\n- Best taken consistently for 8-12 weeks for full benefit\n\n## Who Should Avoid\n\n- Pregnant or breastfeeding women\n- People on thyroid medication (consult doctor first)\n\nAyurveda is a journey, not a quick fix. Combine Ashwagandha with adequate sleep, meditation, and mindful eating for lasting calm.",
             "published": True,
         },
         {
@@ -1282,7 +1286,7 @@ async def seed_blog():
             "excerpt": "Three sacred fruits — Amalaki, Bibhitaki, Haritaki — combine to gently cleanse, balance, and rejuvenate.",
             "cover_image": "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
             "tags": ["digestion", "detox", "triphala"],
-            "body": "Triphala is a classical Ayurvedic formula combining three powerhouse fruits: Amalaki (Amla), Bibhitaki, and Haritaki. Each pacifies a different dosha — making Triphala the rare formula safe for everyone.\n\n## Benefits\n- Gentle daily detoxification\n- Supports regular bowel movement without dependency\n- Rich in Vitamin C and antioxidants\n- Promotes healthy gut microbiome\n\n## How to Take\nMix 1 tsp Triphala churna in warm water at bedtime. Consistency matters — give it 4-6 weeks for noticeable results.\n\n## Pro Tip\nAvoid taking with hot tea/coffee within 1 hour, as caffeine interferes with absorption.",
+            "body": "Triphala is a classical Ayurvedic formula combining three powerhouse fruits: **Amalaki** (Amla), **Bibhitaki**, and **Haritaki**. Each pacifies a different dosha — making Triphala the rare formula safe for everyone.\n\n## Benefits\n\n- Gentle daily detoxification\n- Supports regular bowel movement without dependency\n- Rich in Vitamin C and antioxidants\n- Promotes healthy gut microbiome\n\n## How to Take\n\nMix 1 tsp Triphala churna in warm water at bedtime. Consistency matters — give it 4-6 weeks for noticeable results.\n\n## Pro Tip\n\nAvoid taking with hot tea/coffee within 1 hour, as caffeine interferes with absorption.",
             "published": True,
         },
         {
@@ -1291,7 +1295,7 @@ async def seed_blog():
             "excerpt": "Your dosha is your unique constitution. Discover yours to unlock personalized wellness.",
             "cover_image": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
             "tags": ["dosha", "ayurveda-basics"],
-            "body": "Ayurveda recognizes three fundamental energies — **Vata** (air + space), **Pitta** (fire + water), and **Kapha** (earth + water). Everyone has all three, but in unique proportions.\n\n## Vata\nLight, dry, mobile. Thin build, creative mind, quick to act but quick to tire. When imbalanced: anxiety, insomnia, constipation. Balance with: warm, oily, grounding foods + Ashwagandha.\n\n## Pitta\nSharp, hot, focused. Medium build, strong digestion, leadership traits. When imbalanced: anger, acidity, skin rashes. Balance with: cooling foods + Shatavari, Manjishtha.\n\n## Kapha\nHeavy, cool, steady. Solid build, calm temperament, slow metabolism. When imbalanced: weight gain, lethargy, congestion. Balance with: spicy/warm foods + Trikatu, Tulsi.\n\n## Take The Quiz\nUnsure? Our free Doctor Consultation includes a quick dosha analysis. Book now!",
+            "body": "Ayurveda recognizes three fundamental energies — **Vata** (air + space), **Pitta** (fire + water), and **Kapha** (earth + water). Everyone has all three, but in unique proportions.\n\n## Vata\n\nLight, dry, mobile. Thin build, creative mind, quick to act but quick to tire. When imbalanced: anxiety, insomnia, constipation. Balance with: warm, oily, grounding foods + Ashwagandha.\n\n## Pitta\n\nSharp, hot, focused. Medium build, strong digestion, leadership traits. When imbalanced: anger, acidity, skin rashes. Balance with: cooling foods + Shatavari, Manjishtha.\n\n## Kapha\n\nHeavy, cool, steady. Solid build, calm temperament, slow metabolism. When imbalanced: weight gain, lethargy, congestion. Balance with: spicy/warm foods + Trikatu, Tulsi.\n\n## Take The Quiz\n\nUnsure? Our free Doctor Consultation includes a quick dosha analysis. Book now!",
             "published": True,
         },
         {
@@ -1300,7 +1304,7 @@ async def seed_blog():
             "excerpt": "Forget harsh chemicals. These time-tested herbs nourish your scalp and bring back strength.",
             "cover_image": "https://images.pexels.com/photos/6978215/pexels-photo-6978215.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
             "tags": ["hair-fall", "brahmi", "bhringraj"],
-            "body": "Ayurveda views hair fall not as a localized problem, but as a sign of internal imbalance — usually Pitta excess or Vata aggravation.\n\n## Top Herbs for Hair Health\n- **Bhringraj** — 'King of Hair'. Prevents premature greying, promotes growth.\n- **Brahmi** — Strengthens follicles, reduces stress-induced fall.\n- **Amla** — Vitamin C rich; thickens hair.\n- **Methi (Fenugreek)** — Anti-dandruff, nourishing.\n\n## Daily Routine\n1. Massage scalp with warm Brahmi/Bhringraj oil 2-3x/week\n2. Drink Amla juice on empty stomach\n3. Avoid shampoos with sulfates\n4. Sleep 7-8 hours — hair regenerates during sleep\n\n## Diet\nReduce spicy/oily food. Add sesame seeds, almonds, coconut water, ghee.",
+            "body": "Ayurveda views hair fall not as a localized problem, but as a sign of internal imbalance — usually Pitta excess or Vata aggravation.\n\n## Top Herbs for Hair Health\n\n- **Bhringraj** — 'King of Hair'. Prevents premature greying, promotes growth.\n- **Brahmi** — Strengthens follicles, reduces stress-induced fall.\n- **Amla** — Vitamin C rich; thickens hair.\n- **Methi (Fenugreek)** — Anti-dandruff, nourishing.\n\n## Daily Routine\n\n1. Massage scalp with warm Brahmi/Bhringraj oil 2-3x/week\n2. Drink Amla juice on empty stomach\n3. Avoid shampoos with sulfates\n4. Sleep 7-8 hours — hair regenerates during sleep\n\n## Diet\n\nReduce spicy/oily food. Add sesame seeds, almonds, coconut water, ghee.",
             "published": True,
         },
     ]
