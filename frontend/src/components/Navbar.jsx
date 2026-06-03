@@ -60,6 +60,7 @@ export default function Navbar() {
           </Link>
           {user ? (
             <div className="flex items-center gap-1">
+              <Link to="/my/orders" data-testid="navbar-my-orders-link" className="hidden sm:inline text-sm text-gray-700 hover:text-leaf transition-colors px-2">My Orders</Link>
               <span className="hidden sm:inline text-sm text-gray-700" data-testid="navbar-username">Hi, {user.name.split(" ")[0]}</span>
               <button onClick={logout} data-testid="navbar-logout-btn" className="p-2 rounded-full hover:bg-cream transition-colors" title="Logout">
                 <LogOut className="w-4 h-4" />

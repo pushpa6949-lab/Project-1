@@ -1,0 +1,49 @@
+{
+  "summary": "Tested NEW features (Stripe checkout, Google OAuth session+cookie auth, /my/orders, logout) and ran regression. Backend: 39/39 pytest pass (26 regression + 13 new). Frontend: My Orders empty + populated, navbar 'My Orders' link, Stripe radio option, COD order placement persisted in /my/orders, Google button redirect to auth.emergentagent.com/?redirect=...auth/callback — ALL pass. StripeReturn page renders graceful error for bad session_id. Found 1 HIGH bug: Checkout.jsx crashes React tree when backend returns Pydantic 422 (toast tries to render array of validation-error objects as React child).",
+  "backend_issues": {
+    "critical": [],
+    "minor": []
+  },
+  "frontend_issues": {
+    "ui_bugs": [
+      {
+        "component": "Checkout",
+        "issue": "When the Stripe checkout API returns a Pydantic 422 validation error (detail is an array of {type, loc, msg, input, ctx} objects), toast.error(err?.response?.data?.detail || ...) attempts to render the array as React children causing 'Objects are not valid as a React child' uncaught runtime error and an error-overlay screen. Same pattern applies to all error toasts on this page. Stringify/normalize the detail before passing to toast (e.g. typeof detail === 'string' ? detail : Array.isArray(detail) ? detail.map(d=>d.msg).join(', ') : 'Checkout failed').",
+        "selector": "[data-testid=\"checkout-page\"] (place-order-btn flow)",
+        "priority": "HIGH"
+      }
+    ],
+    "integration_issues": [],
+    "design_issues": []
+  },
+  "test_report_links": [
+    "/app/backend/tests/test_new_features.py",
+    "/app/backend/tests/backend_test.py",
+    "/app/test_reports/pytest/pytest_results.xml",
+    "/app/test_reports/pytest/pytest_new.xml"
+  ],
+  "action_items": [
+    "Fix Checkout.jsx error handler to normalize FastAPI/Pydantic 422 detail arrays before passing to toast. Apply same fix to any other page using `err?.response?.data?.detail` directly with toast (Auth.jsx, MyOrders.jsx if applicable). Recommended helper in /app/frontend/src/lib/api.js: export const errMsg = (e) => { const d = e?.response?.data?.detail; if (typeof d === 'string') return d; if (Array.isArray(d)) return d.map(x => x.msg || JSON.stringify(x)).join(', '); return e?.message || 'Something went wrong'; }",
+    "Optional: Stripe live-redirect end-to-end test (clicking Pay with Stripe -> stripe.com) wasn't confirmed in browser because the request returned 422 due to the above bug-related payload issue; backend create_stripe_session itself works (verified via direct API + DB persistence + payment_transactions row). Once frontend fix lands, retest the full UI redirect."
+  ],
+  "critical_code_review_comments": [
+    "Backend get_current_user correctly supports both cookie session_token and Bearer JWT. Verified via direct mongo user_sessions insert + GET /auth/me with cookie returns the correct user; logout deletes the session row and subsequent /auth/me 401s. Good.",
+    "POST /api/checkout/stripe-session computes price server-side (ignores any frontend amount), creates order with status=pending_payment, and inserts payment_transactions row with payment_status=initiated. Idempotency verified: polling /stripe-status/{sid} multiple times does not flip order to paid without real payment.",
+    "Invalid Google session_id returns 401 from /auth/google/session (no 500 crash) — verified.",
+    "Frontend uses raw err.response.data.detail in toasts which breaks on 422 (HIGH priority above). Add a shared error-formatter util.",
+    "DoctorFAB still visually adjacent to the 'Made with Emergent' badge (carried over from iter 2 LOW)."
+  ],
+  "updated_files": [
+    "/app/backend/tests/test_new_features.py (NEW)"
+  ],
+  "success_rate": {
+    "backend": "100% (39/39 pytest)",
+    "frontend": "~85% (My Orders, navbar, Stripe radio, COD-then-MyOrders, Google redirect, StripeReturn-error all pass; full Stripe pay-redirect blocked by Checkout.jsx 422-render bug)"
+  },
+  "test_credentials": "Admin: admin@ayurvriksh.com / Admin@123. Test user created via signup (testfe2<ts>@example.com / Passw0rd!). Cookie auth tested by directly inserting a user_sessions doc into MongoDB and using cookie=session_token=<token> on /auth/me.",
+  "seed_data_creation": "Created multiple TEST_* signup users, COD orders, and Stripe checkout sessions + payment_transactions rows via tests. Inserted+deleted ephemeral user_sessions docs.",
+  "retest_needed": true,
+  "main_agent_can_self_test": true,
+  "context_for_next_testing_agent": "All new backend endpoints work as specified (cookie+bearer auth on /auth/me, /auth/logout, /auth/google/session 401-on-invalid, /checkout/stripe-session creates order+txn with server-side price, /checkout/stripe-status/{sid} idempotent + 404 on missing, /my/orders authed-only). Frontend /my/orders page works end-to-end with COD order. Google login button redirects to https://auth.emergentagent.com/?redirect=<origin>/auth/callback as expected. PENDING: full UI Stripe redirect end-to-end test — blocked by Checkout.jsx 422-render bug (HIGH).",
+  "rca of the issue": "Checkout.jsx line ~67 does `toast.error(err?.response?.data?.detail || 'Checkout failed')`. FastAPI returns Pydantic 422 errors with `detail` as a list of dicts: [{type, loc, msg, input, ctx}, ...]. Sonner toast renders the value as React children -> 'Objects are not valid as a React child' uncaught error -> full error overlay. Reproduction: trigger any 422 from /api/checkout/stripe-session (e.g. missing required field). Fix: normalize detail in a shared helper before passing to toast."
+}

@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { CreditCard, Banknote, ShieldCheck } from "lucide-react";
+import { CreditCard, Banknote, ShieldCheck, Globe } from "lucide-react";
 import { useApp } from "@/context/AppContext";
 import { api, formatINR } from "@/lib/api";
 import { toast } from "sonner";
@@ -27,6 +27,22 @@ export default function Checkout() {
     e.preventDefault();
     setLoading(true);
     try {
+      // Stripe — separate flow (redirect to Stripe-hosted checkout)
+      if (payment === "stripe") {
+        const { data } = await api.post("/checkout/stripe-session", {
+          items: cart.map((i) => ({ product_id: i.product_id, qty: i.qty })),
+          address: addr,
+          origin_url: window.location.origin,
+          guest_email: user ? undefined : guestEmail,
+          guest_name: user ? undefined : addr.name,
+        });
+        if (data.url) {
+          window.location.href = data.url;
+          return;
+        }
+        throw new Error("No Stripe URL");
+      }
+
       const payload = {
         items: cart.map((i) => ({ product_id: i.product_id, qty: i.qty })),
         address: addr,
@@ -94,6 +110,14 @@ export default function Checkout() {
                   <div className="text-xs text-gray-500">Mock checkout — connect real Razorpay keys later.</div>
                 </div>
               </label>
+              <label className={`flex items-center gap-3 p-3 rounded-xl border cursor-pointer transition-colors ${payment === "stripe" ? "border-leaf bg-cream" : "border-soft"}`}>
+                <input type="radio" name="pay" value="stripe" checked={payment === "stripe"} onChange={(e) => setPayment(e.target.value)} data-testid="payment-stripe" />
+                <Globe className="w-5 h-5 text-leaf" />
+                <div className="flex-1">
+                  <div className="font-medium">Stripe (International Cards)</div>
+                  <div className="text-xs text-gray-500">Secure card payments via Stripe checkout (test mode).</div>
+                </div>
+              </label>
             </div>
           </div>
         </div>
@@ -116,7 +140,7 @@ export default function Checkout() {
             <span>Total</span><span className="text-leaf" data-testid="checkout-total">{formatINR(grand)}</span>
           </div>
           <button type="submit" disabled={loading} className="btn-primary w-full justify-center" data-testid="place-order-btn">
-            {loading ? "Placing..." : `Place Order · ${formatINR(grand)}`}
+            {loading ? "Processing..." : payment === "stripe" ? `Pay with Stripe · ${formatINR(grand)}` : `Place Order · ${formatINR(grand)}`}
           </button>
           <p className="text-xs text-gray-500 text-center mt-3 flex items-center justify-center gap-1">
             <ShieldCheck className="w-3 h-3" /> Secure checkout

@@ -11,13 +11,28 @@ import ProductDetail from "@/pages/ProductDetail";
 import Cart from "@/pages/Cart";
 import Checkout from "@/pages/Checkout";
 import Auth from "@/pages/Auth";
+import AuthCallback from "@/pages/AuthCallback";
 import OrderSuccess from "@/pages/OrderSuccess";
 import Admin from "@/pages/Admin";
 import Consultation from "@/pages/Consultation";
+import MyOrders from "@/pages/MyOrders";
+import StripeReturn from "@/pages/StripeReturn";
 
 function Shell() {
   const loc = useLocation();
   const hideFab = loc.pathname.startsWith("/admin") || loc.pathname.startsWith("/auth");
+
+  // Handle OAuth callback in URL hash (Emergent flow returns #session_id=...)
+  if (loc.hash?.includes("session_id=")) {
+    return (
+      <>
+        <Navbar />
+        <AuthCallback />
+        <Toaster position="top-center" richColors />
+      </>
+    );
+  }
+
   return (
     <>
       <Navbar />
@@ -29,9 +44,12 @@ function Shell() {
           <Route path="/cart" element={<Cart />} />
           <Route path="/checkout" element={<Checkout />} />
           <Route path="/auth" element={<Auth />} />
+          <Route path="/auth/callback" element={<AuthCallback />} />
           <Route path="/order/:id" element={<OrderSuccess />} />
           <Route path="/admin" element={<Admin />} />
           <Route path="/consultation" element={<Consultation />} />
+          <Route path="/my/orders" element={<MyOrders />} />
+          <Route path="/stripe-return" element={<StripeReturn />} />
         </Routes>
       </main>
       <Footer />

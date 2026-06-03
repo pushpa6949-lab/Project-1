@@ -3,17 +3,22 @@ import os
 import uuid
 import jwt
 import bcrypt
+import httpx
 from datetime import datetime, timedelta, timezone
 from typing import Optional, List, Annotated
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException, Depends, status, Request
+from fastapi import FastAPI, HTTPException, Depends, status, Request, Response, Cookie, Header
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field, EmailStr, BeforeValidator, ConfigDict
 from motor.motor_asyncio import AsyncIOMotorClient
 from bson import ObjectId
 from dotenv import load_dotenv
+
+from emergentintegrations.payments.stripe.checkout import (
+    StripeCheckout, CheckoutSessionRequest,
+)
 
 load_dotenv()
 
@@ -161,28 +166,44 @@ def create_token(user_id: str, role: str) -> str:
 
 async def get_current_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
+    session_token: Optional[str] = Cookie(default=None),
 ) -> dict:
-    if not credentials:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-    try:
-        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGO])
-    except jwt.PyJWTError:
-        raise HTTPException(status_code=401, detail="Invalid token")
-    user = await db.users.find_one({"_id": payload["sub"]})
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
-    return user
+    """Resolve current user from EITHER:
+    - Cookie 'session_token' (Google Emergent Auth flow)
+    - Authorization Bearer JWT (email/password flow)
+    """
+    # 1) Cookie-based session (Google)
+    if session_token:
+        sess = await db.user_sessions.find_one({"session_token": session_token})
+        if sess:
+            exp = sess.get("expires_at")
+            if isinstance(exp, str):
+                exp = datetime.fromisoformat(exp)
+            if exp and exp.tzinfo is None:
+                exp = exp.replace(tzinfo=timezone.utc)
+            if not exp or exp >= datetime.now(timezone.utc):
+                user = await db.users.find_one({"_id": sess["user_id"]})
+                if user:
+                    return user
+    # 2) Bearer JWT
+    if credentials:
+        try:
+            payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGO])
+            user = await db.users.find_one({"_id": payload["sub"]})
+            if user:
+                return user
+        except jwt.PyJWTError:
+            pass
+    raise HTTPException(status_code=401, detail="Not authenticated")
 
 
 async def get_optional_user(
     credentials: HTTPAuthorizationCredentials = Depends(security),
+    session_token: Optional[str] = Cookie(default=None),
 ) -> Optional[dict]:
-    if not credentials:
-        return None
     try:
-        payload = jwt.decode(credentials.credentials, JWT_SECRET, algorithms=[JWT_ALGO])
-        return await db.users.find_one({"_id": payload["sub"]})
-    except Exception:
+        return await get_current_user(credentials, session_token)
+    except HTTPException:
         return None
 
 
@@ -461,6 +482,221 @@ async def admin_stats(admin=Depends(require_admin)):
         "users": await db.users.count_documents({}),
         "consultations": await db.consultations.count_documents({}),
     }
+
+
+# =========================
+# Google Auth (Emergent)
+# =========================
+class SessionExchangeReq(BaseModel):
+    session_id: str
+
+
+@app.post("/api/auth/google/session")
+async def google_session(req: SessionExchangeReq, response: Response):
+    """Exchange Emergent session_id for our user + cookie session."""
+    async with httpx.AsyncClient(timeout=15) as client:
+        try:
+            r = await client.get(
+                "https://demobackend.emergentagent.com/auth/v1/env/oauth/session-data",
+                headers={"X-Session-ID": req.session_id},
+            )
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"Auth upstream error: {e}")
+    if r.status_code != 200:
+        raise HTTPException(status_code=401, detail="Invalid session_id")
+    data = r.json()
+    email = (data.get("email") or "").lower()
+    name = data.get("name") or email.split("@")[0]
+    picture = data.get("picture")
+    session_token = data.get("session_token")
+    if not email or not session_token:
+        raise HTTPException(status_code=400, detail="Incomplete session data")
+
+    # Upsert user
+    user = await db.users.find_one({"email": email})
+    if not user:
+        user_id = str(uuid.uuid4())
+        user = {
+            "_id": user_id, "name": name, "email": email,
+            "picture": picture, "password_hash": None, "role": "user",
+            "auth_provider": "google", "created_at": now_utc(),
+        }
+        await db.users.insert_one(user)
+    else:
+        await db.users.update_one(
+            {"_id": user["_id"]},
+            {"$set": {"name": name, "picture": picture, "last_login": now_utc()}}
+        )
+        user["name"] = name
+
+    # Create session record (7 days)
+    expires_at = datetime.now(timezone.utc) + timedelta(days=7)
+    await db.user_sessions.insert_one({
+        "session_token": session_token,
+        "user_id": user["_id"],
+        "expires_at": expires_at,
+        "created_at": now_utc(),
+    })
+
+    # Set httpOnly cookie
+    response.set_cookie(
+        key="session_token", value=session_token,
+        max_age=7 * 24 * 3600, httponly=True,
+        secure=True, samesite="none", path="/",
+    )
+    return {"user": user_to_out(user).model_dump(), "session_token": session_token}
+
+
+@app.post("/api/auth/logout")
+async def logout(response: Response, session_token: Optional[str] = Cookie(default=None)):
+    if session_token:
+        await db.user_sessions.delete_one({"session_token": session_token})
+    response.delete_cookie("session_token", path="/", samesite="none", secure=True)
+    return {"ok": True}
+
+
+# =========================
+# Stripe Checkout
+# =========================
+class StripeSessionReq(BaseModel):
+    items: List[CartItem]
+    address: dict
+    origin_url: str
+    guest_email: Optional[EmailStr] = None
+    guest_name: Optional[str] = None
+
+
+def _compute_order_totals(items_detail):
+    subtotal = sum(i["subtotal"] for i in items_detail)
+    shipping = 0 if subtotal >= 499 else 49
+    return subtotal, shipping, subtotal + shipping
+
+
+@app.post("/api/checkout/stripe-session")
+async def create_stripe_session(
+    req: StripeSessionReq,
+    request: Request,
+    user: Optional[dict] = Depends(get_optional_user),
+):
+    # Server-side authoritative price compute
+    items_detail = []
+    for item in req.items:
+        p = await db.products.find_one({"_id": item.product_id})
+        if not p:
+            raise HTTPException(status_code=404, detail=f"Product {item.product_id} not found")
+        items_detail.append({
+            "product_id": item.product_id, "name": p["name"], "image": p["image"],
+            "price": p["price"], "qty": item.qty, "subtotal": float(p["price"]) * item.qty,
+        })
+    subtotal, shipping, total = _compute_order_totals(items_detail)
+
+    # Create order with pending status first
+    order_id = "AYR" + uuid.uuid4().hex[:10].upper()
+    order_doc = {
+        "_id": order_id,
+        "user_id": user["_id"] if user else None,
+        "guest_email": req.guest_email,
+        "guest_name": req.guest_name,
+        "items": items_detail, "address": req.address,
+        "payment_method": "stripe",
+        "subtotal": subtotal, "shipping": shipping, "total": total,
+        "status": "pending_payment", "created_at": now_utc(),
+    }
+    await db.orders.insert_one(order_doc)
+
+    # Initialize Stripe checkout
+    origin = req.origin_url.rstrip("/")
+    success_url = f"{origin}/stripe-return?session_id={{CHECKOUT_SESSION_ID}}&order_id={order_id}"
+    cancel_url = f"{origin}/checkout"
+    host_url = str(request.base_url)
+    webhook_url = f"{host_url.rstrip('/')}/api/webhook/stripe"
+    stripe = StripeCheckout(api_key=os.environ["STRIPE_API_KEY"], webhook_url=webhook_url)
+
+    co_req = CheckoutSessionRequest(
+        amount=float(total),
+        currency="inr",
+        success_url=success_url,
+        cancel_url=cancel_url,
+        metadata={"order_id": order_id, "user_email": (user or {}).get("email", req.guest_email or "guest")},
+    )
+    session = await stripe.create_checkout_session(co_req)
+
+    # Persist payment transaction (mandatory)
+    await db.payment_transactions.insert_one({
+        "_id": session.session_id,
+        "order_id": order_id,
+        "amount": float(total),
+        "currency": "inr",
+        "metadata": {"order_id": order_id},
+        "payment_status": "initiated",
+        "status": "open",
+        "created_at": now_utc(),
+    })
+
+    return {"url": session.url, "session_id": session.session_id, "order_id": order_id}
+
+
+@app.get("/api/checkout/stripe-status/{session_id}")
+async def stripe_status(session_id: str, request: Request):
+    txn = await db.payment_transactions.find_one({"_id": session_id})
+    if not txn:
+        raise HTTPException(status_code=404, detail="Session not found")
+    # If already finalized, return cached
+    if txn["payment_status"] in ("paid", "expired", "failed"):
+        return {
+            "payment_status": txn["payment_status"], "status": txn["status"],
+            "order_id": txn["order_id"], "amount": txn["amount"],
+        }
+    # Poll Stripe
+    host_url = str(request.base_url)
+    webhook_url = f"{host_url.rstrip('/')}/api/webhook/stripe"
+    stripe = StripeCheckout(api_key=os.environ["STRIPE_API_KEY"], webhook_url=webhook_url)
+    s = await stripe.get_checkout_status(session_id)
+
+    update = {"status": s.status, "payment_status": s.payment_status, "updated_at": now_utc()}
+    await db.payment_transactions.update_one({"_id": session_id}, {"$set": update})
+
+    # Only mark order paid once
+    if s.payment_status == "paid" and txn["payment_status"] != "paid":
+        await db.orders.update_one(
+            {"_id": txn["order_id"]},
+            {"$set": {"status": "paid", "paid_at": now_utc()}}
+        )
+    elif s.status == "expired":
+        await db.orders.update_one(
+            {"_id": txn["order_id"]},
+            {"$set": {"status": "cancelled"}}
+        )
+
+    return {
+        "payment_status": s.payment_status, "status": s.status,
+        "order_id": txn["order_id"], "amount": s.amount_total / 100 if s.amount_total else txn["amount"],
+    }
+
+
+@app.post("/api/webhook/stripe")
+async def stripe_webhook(request: Request):
+    body = await request.body()
+    signature = request.headers.get("Stripe-Signature", "")
+    host_url = str(request.base_url)
+    webhook_url = f"{host_url.rstrip('/')}/api/webhook/stripe"
+    stripe = StripeCheckout(api_key=os.environ["STRIPE_API_KEY"], webhook_url=webhook_url)
+    try:
+        evt = await stripe.handle_webhook(body, signature)
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=f"Invalid webhook: {e}")
+    if evt and evt.session_id:
+        txn = await db.payment_transactions.find_one({"_id": evt.session_id})
+        if txn and txn.get("payment_status") != "paid" and evt.payment_status == "paid":
+            await db.payment_transactions.update_one(
+                {"_id": evt.session_id},
+                {"$set": {"payment_status": "paid", "status": "complete"}}
+            )
+            await db.orders.update_one(
+                {"_id": txn["order_id"]},
+                {"$set": {"status": "paid", "paid_at": now_utc()}}
+            )
+    return {"received": True}
 
 
 # --- Seeders ---
