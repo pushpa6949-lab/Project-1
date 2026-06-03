@@ -1,0 +1,101 @@
+{
+  "theme": "Light",
+  "archetype": "Organic & Earthy",
+  "instructions_to_main_agent": [
+    "Build a responsive e-commerce application using React and Tailwind CSS.",
+    "Implement 'Shop by Health Concern' (Hair Fall, Digestion, Immunity, Joint Pain) and 'Shop by Dosha' (Vata, Pitta, Kapha) functionality.",
+    "Ensure the hero section displays natural ingredients with modern fade/transition effects, NO old sliders.",
+    "Include Trust Badges: '100% Natural', 'Ayush Certified', 'No Side Effects', 'Cruelty-Free'.",
+    "Product pages must include an 'Ingredient Transparency' section.",
+    "Implement a Floating Action Button (FAB) for 'Doctor Consultation Booking'.",
+    "Set up dummy integration for Razorpay/Stripe/COD and a guest checkout option.",
+    "Mock support for Hindi/Hinglish search capability.",
+    "Use Playfair Display (headings) and Poppins (body). Ensure these are imported.",
+    "Ensure ALL interactive elements (buttons, links, form inputs) have a 'data-testid' attribute.",
+    "Never use placeholder text for logos or images, always use provided URLs."
+  ],
+  "colors": {
+    "background": "#FDFBF7",
+    "surface": "#FFFFFF",
+    "primary": "#2C5E3B",
+    "secondary": "#5B7049",
+    "accent_warm": "#8C5A35",
+    "text_primary": "#1A1A1A",
+    "text_secondary": "#4A4A4A",
+    "border": "#E5E0D8"
+  },
+  "typography": {
+    "heading_font": "Playfair Display, serif",
+    "body_font": "Poppins, sans-serif",
+    "scale": {
+      "h1": "text-4xl sm:text-5xl lg:text-6xl tracking-tight",
+      "h2": "text-2xl sm:text-3xl lg:text-4xl tracking-tight",
+      "h3": "text-xl sm:text-2xl",
+      "body": "text-base leading-relaxed",
+      "small": "text-sm",
+      "overline": "text-xs uppercase tracking-[0.2em]"
+    }
+  },
+  "spacing_and_layout": {
+    "padding": "Use generous padding: p-6 to p-12 for containers, p-16 to p-24 for hero/footer.",
+    "grid": "Use bento-style grids for category highlights and strict responsive grids for the product catalog.",
+    "radius": "rounded-2xl for images and cards, rounded-full for primary action buttons."
+  },
+  "motion": {
+    "hover": "transition-all duration-300 ease-in-out hover:scale-[1.02] hover:shadow-lg",
+    "page_transition": "animate-in fade-in slide-in-from-bottom-4 duration-500"
+  },
+  "component_rules": {
+    "hero": "Split layout or full width. Overlay must be maximum bg-black/30 or gradient to retain image visibility.",
+    "buttons": "Primary: bg-[#2C5E3B] text-white rounded-full. Hover: bg-[#1A3D25].",
+    "cards": "bg-[#FFFFFF] rounded-2xl shadow-sm border border-[#E5E0D8]. No harsh black borders.",
+    "trust_badges": "Row of minimalist icons with text (100% Natural, Ayush Certified).",
+    "floating_cta": "Fixed bottom-right button for Doctor Consultation."
+  },
+  "image_urls": {
+    "brand_logo": {
+      "url": "https://images.unsplash.com/photo-1570845126893-7cfe42f68344?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NDk1Nzd8MHwxfHNlYXJjaHwxfHxtaW5pbWFsaXN0JTIwZ3JlZW4lMjBsZWFmJTIwbG9nb3xlbnwwfHx8fDE3ODA0NTc3MDZ8MA&ixlib=rb-4.1.0&q=85",
+      "description": "Green leaf minimalist logo",
+      "category": "Brand Logo"
+    },
+    "hero_background": {
+      "url": "https://images.pexels.com/photos/6978215/pexels-photo-6978215.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Flat lay of herbal tea ingredients and spices",
+      "category": "Hero Section Background"
+    },
+    "consultation_section": {
+      "url": "https://images.pexels.com/photos/7578798/pexels-photo-7578798.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Doctor consulting patient",
+      "category": "Doctor Consultation Section/CTA"
+    },
+    "product_mock_1": {
+      "url": "https://images.pexels.com/photos/7795850/pexels-photo-7795850.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Amber glass dropper bottle",
+      "category": "Product Catalog Mock Image"
+    },
+    "product_mock_2": {
+      "url": "https://images.pexels.com/photos/11485121/pexels-photo-11485121.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Brown dropper bottle on marble",
+      "category": "Product Catalog Mock Image"
+    },
+    "category_vata": {
+      "url": "https://images.pexels.com/photos/37415986/pexels-photo-37415986.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Lush green leaves",
+      "category": "Shop by Dosha - Vata"
+    },
+    "category_pitta": {
+      "url": "https://images.pexels.com/photos/14463591/pexels-photo-14463591.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Green fern leaves",
+      "category": "Shop by Dosha - Pitta"
+    },
+    "category_kapha": {
+      "url": "https://images.pexels.com/photos/34698421/pexels-photo-34698421.jpeg?auto=compress&cs=tinysrgb&dpr=2&h=650&w=940",
+      "description": "Assortment of fresh amla and raw turmeric",
+      "category": "Shop by Dosha - Kapha"
+    }
+  },
+  "accessibility": {
+    "contrast": "Ensure minimum 4.5:1 ratio for text. Verify readability against backgrounds.",
+    "testing": "MANDATORY: include data-testid attributes for testing suite."
+  }
+}
